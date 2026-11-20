@@ -92,6 +92,16 @@ object WallDiscovery {
     }
 
     /**
+     * Public identity check for one OCR line: is this a real `Wall x N` title?
+     *
+     * The screen-phase classifier ([WallScreenPhases]) counts wall rows with
+     * the same rule the discovery pass accepts rows by; duplicating the regex
+     * there is the exact drift rounds 3.1–3.3 warned about, so this delegates
+     * to the private check with the default configuration.
+     */
+    fun isWallTitleLine(text: String): Boolean = isWallTitle(text, Config())
+
+    /**
      * A wall row whose identity is incomplete, together with the geometry needed
      * to re-read the weak field from the bitmap.
      */
@@ -190,11 +200,74 @@ object WallDiscovery {
         if (withBox.isEmpty()) return emptyList()
         return visualRows(withBox).mapNotNull { row ->
             val titles = row.filter { isWallTitle(it.text, config) }
-            // Two wall titles in one visual row are an OCR merge; the row cannot
-            // be trusted to belong to either, so it is never a candidate.
-            if (titles.size == 1) WallRow(row, titles.single()) else null
+            if (titles.size == 1) {
+                // One line already carries the full `Wall x N` label.
+                WallRow(row, titles.single())
+            } else if (titles.isEmpty()) {
+                // OCR may split "Wall x N" across lines ("Wall x" + "30", or
+                // "Wall" + "x" + "30"). Find the line carrying the "wall" word
+                // and extend it with continuation lines (short digit count,
+                // "x", or "xN") to rebuild the full label.
+                val titleIdx = row.indexOfFirst { normalize(it.text).contains("wall") }
+                if (titleIdx >= 0) {
+                    val combined = combineTitleFragments(row, titleIdx)
+                    if (isWallTitle(combined, config)) {
+                        // Anchor geometry on the line that carries the "wall"
+                        // word; the combined text is the title for identity /
+                        // count matching.
+                        WallRow(row, row[titleIdx].copy(text = combined))
+                    } else null
+                } else null
+            } else {
+                // Two wall titles in one visual row are an OCR merge; the row
+                // cannot be trusted to belong to either, so it is never a
+                // candidate.
+                null
+            }
         }
     }
+
+    /**
+     * Rebuilds a split `Wall x N` label by starting from the line that carries
+     * "wall" and appending/prepending continuation lines: a short digit count
+     * (1-4 digits), a bare "x", or "xN". Lines that are clearly prices (5+ digits)
+     * or level badges on the wrong side stop the chain.
+     */
+    private fun combineTitleFragments(row: List<OcrLine>, titleIdx: Int): String {
+        val norm = { i: Int -> normalize(row[i].text) }
+        val titleBox = row[titleIdx].box
+        val titleCenterX = titleBox?.centerX ?: Int.MAX_VALUE
+        var combined = norm(titleIdx)
+
+        // Extend forward: continuation lines to the right of the title word.
+        for (j in (titleIdx + 1)..row.lastIndex) {
+            val box = row[j].box
+            val next = norm(j)
+            if (isTitleContinuation(next) && (box?.centerX ?: Int.MAX_VALUE) >= titleCenterX) {
+                combined += next
+            } else {
+                break
+            }
+        }
+        // Extend backward: only continuation lines NOT to the left of the title
+        // (a badge sits left of the title and must never be part of the label).
+        for (j in (titleIdx - 1) downTo 0) {
+            val box = row[j].box
+            val prev = norm(j)
+            if (isTitleContinuation(prev) && (box?.centerX ?: 0) >= titleCenterX) {
+                combined = prev + combined
+            } else {
+                break
+            }
+        }
+        return combined
+    }
+
+    /** True when a normalized line could continue a split `Wall x N` label. */
+    private fun isTitleContinuation(norm: String): Boolean =
+        (norm.all { it.isDigit() } && norm.length in 1..4) ||
+            norm == "x" ||
+            Regex("^x\\d{1,4}$").matches(norm)
 
     /**
      * Groups OCR lines into visual rows by the gap BETWEEN their boxes.
@@ -381,7 +454,8 @@ object WallDiscovery {
         return WALL_TITLE.matches(normalized)
     }
 
-    private fun normalize(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
+    private fun normalize(text: String): String =
+        text.lowercase().replace('×', 'x').filter { it.isLetterOrDigit() }
 
     /**
      * `Wall x N` with OCR tolerance in the word Wall only:
@@ -400,10 +474,15 @@ object WallDiscovery {
     private const val MAX_ROW_SPAN_FACTOR = 4f
 
     /** Builder strip starts this far across the frame (right-edge HUD). */
-    private const val STRIP_LEFT_FRACTION = 0.70f
+    /**
+     * The builder-strip crop region, as shares of the frame size. Public so the
+     * read-only diagnostic can record the exact region the second OCR pass
+     * used instead of a drifting copy of the numbers.
+     */
+    const val STRIP_LEFT_FRACTION = 0.70f
 
     /** ...and this far down; measured at 0.71-0.78 on the reference frames. */
-    private const val STRIP_TOP_FRACTION = 0.68f
+    const val STRIP_TOP_FRACTION = 0.68f
 
     /** Currency value used when the price icon could not be read. */
     private const val UNKNOWN_CURRENCY = "unknown"

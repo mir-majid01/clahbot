@@ -40,8 +40,11 @@ class GameInput(
         Point(box.centerX, box.centerY)
 
     /**
-     * Tap a box on the current frame, dispatched through GestureAuthority with
-     * WALL_UPGRADE priority and EXCLUSIVE screen ownership.
+     * Tap a box on the current frame, dispatched through GestureAuthority.
+     * Default priority is WALL_UPGRADE with EXCLUSIVE screen ownership; the
+     * recovery watchdog passes [GesturePriority.RECOVERY] so its taps are not
+     * subject to the wall-tapping switch (they remain subject to every other
+     * preflight check and must release ownership afterwards).
      *
      * Passes the current [ScreenObservation] so preflight can check frame-hash
      * freshness and forbidden-region overlap before the tap fires.
@@ -52,7 +55,8 @@ class GameInput(
         observation: com.clahbot.game.ScreenObservation? = null,
         stableTransactionId: Long? = null,
         owner: String = "GameInput",
-        reason: String = ""
+        reason: String = "",
+        priority: GesturePriority = GesturePriority.WALL_UPGRADE
     ): Boolean {
         val txnId = stableTransactionId ?: ++transactionId
         val command = GestureCommand(
@@ -62,7 +66,7 @@ class GameInput(
             frameHash = ScreenHash.fromBitmap(frame.bitmap),
             captureTimestampMillis = frame.capturedAtMillis,
             expiresAtMillis = System.currentTimeMillis() + 5_000,
-            priority = GesturePriority.WALL_UPGRADE,
+            priority = priority,
             screenOwnership = ScreenOwnership.EXCLUSIVE,
             cancelToken = CancelToken(),
             owner = owner,
@@ -74,8 +78,9 @@ class GameInput(
 
     /**
      * Swipe in screen coordinates, used to scroll the wall upgrade list.
-     * Dispatched through GestureAuthority with WALL_UPGRADE priority and
-     * EXCLUSIVE screen ownership.
+     * Dispatched through GestureAuthority with EXCLUSIVE screen ownership;
+     * default priority is WALL_UPGRADE and callers may pass another
+     * (e.g. RECOVERY) priority — see [tapBox].
      */
     suspend fun swipe(
         fromX: Int,
@@ -88,7 +93,8 @@ class GameInput(
         observation: com.clahbot.game.ScreenObservation? = null,
         stableTransactionId: Long? = null,
         owner: String = "GameInput",
-        reason: String = ""
+        reason: String = "",
+        priority: GesturePriority = GesturePriority.WALL_UPGRADE
     ): Boolean {
         val txnId = stableTransactionId ?: ++transactionId
         val command = GestureCommand(
@@ -98,7 +104,7 @@ class GameInput(
             frameHash = frameHash,
             captureTimestampMillis = captureTimestampMillis,
             expiresAtMillis = System.currentTimeMillis() + 5_000,
-            priority = GesturePriority.WALL_UPGRADE,
+            priority = priority,
             screenOwnership = ScreenOwnership.EXCLUSIVE,
             cancelToken = CancelToken(),
             owner = owner,
@@ -141,6 +147,26 @@ class GameInput(
             val y = bounds.top + frameY * bounds.height() / bitmap.height
             return Point(x, y)
         }
+
+        /**
+         * Inverse of [toScreen]: map screen (display) pixels to captured-frame
+         * pixels. Used where a coordinate recorded in display space must be
+         * compared against frame-pixel data such as forbidden-region boxes —
+         * Round 3.5 conflict C7. Without window bounds (or with a degenerate
+         * frame) the two spaces coincide and mapping is identity.
+         */
+        fun fromScreen(screenX: Int, screenY: Int, frame: ClahAccessibilityService.GameFrame): Point {
+            val bounds = frame.windowBounds ?: return Point(screenX, screenY)
+            val bitmap = frame.bitmap
+            val boundW = bounds.width()
+            val boundH = bounds.height()
+            if (boundW <= 0 || boundH <= 0) return Point(screenX, screenY)
+            if (bitmap.width <= 0 || bitmap.height <= 0) return Point(screenX, screenY)
+            val x = (screenX - bounds.left) * bitmap.width / boundW
+            val y = (screenY - bounds.top) * bitmap.height / boundH
+            return Point(x, y)
+        }
+
 
         /** Build a GestureDescription from a complex path (MacroPlayer replay). */
         fun buildDescription(paths: List<GesturePath>, gestureType: String): GestureDescription? {

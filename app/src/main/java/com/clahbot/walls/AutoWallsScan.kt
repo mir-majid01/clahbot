@@ -2,6 +2,24 @@ package com.clahbot.walls
 
 import java.util.Locale
 
+/** How completely and honestly a scan concluded. */
+enum class ScanOutcome {
+    /** At least one wall row was discovered across the captured viewports. */
+    ROWS_DETECTED,
+    /** The scan provably reached the bottom and found zero wall rows. */
+    VERIFIED_EMPTY,
+    /** Wall-like rows were found but none reached IDENTIFIED state. */
+    WALL_LIKE_UNCERTAIN,
+    /** One or more viewports were unreadable and the bottom was not proven. */
+    UNREADABLE,
+    /** Rows were found but the scan ended before proving the bottom. */
+    PARTIAL_SCAN,
+    /** The scan was aborted due to a screen-state change. */
+    SCREEN_ABORT,
+    /** The scan ended without confirming the bottom. */
+    BOTTOM_UNCONFIRMED,
+}
+
 /**
  * One read-only scan of the wall list (Auto Walls 2.0 Phase 1 UI). It records
  * what the real pipeline found on the captured frame, what the user's selection
@@ -49,7 +67,41 @@ data class AutoWallsScanReport(
     val builderGoblinOffer: Boolean = false,
     /** True when the scan actually answered the Goblin-offer question. */
     val builderGoblinKnown: Boolean = false,
-    val builderConfidence: Float = 0f
+    /**
+     * Builder's Apprentice was seen. Kept separate from the regular builder
+     * count and from the Goblin Builder: it is a helper, never a free regular
+     * builder, and it is never inferred from the Goblin keyword.
+     */
+    val builderApprentice: Boolean = false,
+    /** BOB was seen; also separate from both regular builders and the Goblin. */
+    val builderBob: Boolean = false,
+    val builderConfidence: Float = 0f,
+    /**
+     * Where the builder reading came from: `live`, `retained` (the last
+     * validated reading, carried forward because this scan had no new
+     * evidence) or `none`. Scrolling never replaces a validated count with
+     * "uncertain"; it retains the count and labels its age instead.
+     */
+    val builderEvidence: String = "",
+    /** Age of a retained builder reading, e.g. "12s ago"; empty when live. */
+    val builderAge: String = "",
+    /**
+     * Affordability of [selected] against the live balances. Detection,
+     * planner selection and affordability are three separate facts: a row can
+     * be detected and selected while the account cannot pay for it.
+     * `null` means the balance or price was unreadable — unknown, never zero.
+     */
+    val selectedAffordable: Boolean? = null,
+    /** One-line affordability explanation for [selected]. */
+    val selectedAffordability: String = "",
+    /**
+     * Id of the scan that produced this report (Round 3.5 conflict C8).
+     * A persisted report can only be tied to the session that produced it
+     * through this id; 0 marks reports built outside a gate-owning scan.
+     */
+    val scanId: Long = 0L,
+    /** How completely and honestly the scan concluded. */
+    val outcome: ScanOutcome = ScanOutcome.BOTTOM_UNCONFIRMED,
 ) {
     val readableRows: Int
         get() = candidates.count { it.level > 0 && it.price > 0L && it.currency != "unknown" }
@@ -125,10 +177,19 @@ object AutoWallsScan {
         viewports: Int,
         bottomReached: Boolean,
         scanNote: String?,
-        at: Long = System.currentTimeMillis()
+        movementObserved: Boolean = true,
+        stopReason: String? = null,
+        at: Long = System.currentTimeMillis(),
+        builderEvidence: String = WallBuilderState.EVIDENCE_LIVE,
+        builderAge: String = "",
     ): AutoWallsScanReport {
         val ranked = WallSelection.rank(rows, config.selection)
         val selected = ranked.firstOrNull()
+        // Affordability is evaluated separately from selection. A selected row
+        // whose balance could not be read stays UNKNOWN, and one the known
+        // balance cannot cover is reported as not affordable instead of being
+        // presented as a ready upgrade.
+        val affordability = WallAffordability.evaluate(selected, counters.gold, counters.elixir)
         val reason = when {
             rows.isEmpty() -> "no wall rows found on this frame"
             ranked.isEmpty() -> "${rows.size} row(s) found, none pass Pay with " +
@@ -136,6 +197,13 @@ object AutoWallsScan {
                 confidenceLabel(config.selection.minConfidence)
             else -> null
         }
+        val outcome = computeOutcome(
+            rows = rows,
+            bottomReached = bottomReached,
+            movementObserved = movementObserved,
+            scanNote = scanNote,
+            stopReason = stopReason,
+        )
         return AutoWallsScanReport(
             at = at,
             foregroundPackage = GAME_PACKAGE,
@@ -170,8 +238,57 @@ object AutoWallsScan {
             builderBusy = builder.busyBuilders,
             builderGoblinOffer = builder.goblinBuilderOffer,
             builderGoblinKnown = builder.goblinOfferKnown,
-            builderConfidence = builder.confidence
+            builderApprentice = builder.builderApprenticeHelper,
+            builderBob = builder.bOBDetected,
+            builderConfidence = builder.confidence,
+            builderEvidence = builderEvidence,
+            builderAge = builderAge,
+            selectedAffordable = affordability.affordable,
+            selectedAffordability = affordability.reason,
+            outcome = outcome,
         )
+    }
+
+    /**
+     * Computes the scan outcome from the traversal evidence. Evaluation order
+     * is deliberate: a screen-state abort outranks everything else, then
+     * identified rows, then wall-like-but-uncertain rows, then a verified-empty
+     * list, then unreadable/viewport failures, then a scan that simply did not
+     * prove its bottom.
+     */
+    private fun computeOutcome(
+        rows: List<WallCandidate>,
+        bottomReached: Boolean,
+        movementObserved: Boolean,
+        scanNote: String?,
+        stopReason: String?,
+    ): ScanOutcome {
+        val aborted = stopReason == "screen-changed" ||
+            scanNote?.contains("screen changed") == true ||
+            scanNote?.contains("safety abort") == true
+        if (aborted) return ScanOutcome.SCREEN_ABORT
+
+        val identified = rows.any { it.state == WallRowState.IDENTIFIED }
+        val hasRows = rows.isNotEmpty()
+
+        // Identified rows: distinguish complete vs incomplete traversal.
+        if (identified && bottomReached) return ScanOutcome.ROWS_DETECTED
+        if (identified && !bottomReached) return ScanOutcome.PARTIAL_SCAN
+
+        // Rows found but none reached IDENTIFIED: detectable but not selectable.
+        if (hasRows && !identified) return ScanOutcome.WALL_LIKE_UNCERTAIN
+
+        // Zero rows with a proven bottom: a genuine empty list.
+        if (!hasRows && bottomReached && movementObserved) return ScanOutcome.VERIFIED_EMPTY
+
+        // No rows, bottom not proven: distinguish unreadable from incomplete.
+        val unreadable = stopReason == "unreadable-cap" ||
+            scanNote?.contains("proved nothing") == true ||
+            scanNote?.contains("no usable evidence") == true
+        if (unreadable) return ScanOutcome.UNREADABLE
+
+        // Scan ended without proving the bottom and without unreadable frames.
+        return ScanOutcome.BOTTOM_UNCONFIRMED
     }
 
     /**
@@ -187,11 +304,19 @@ object AutoWallsScan {
         at: Long = System.currentTimeMillis(),
         detail: String = "Buildings & Heroes list not detected - open the wall list, " +
             "then tap Scan screen again",
-        frame: WallFrame? = null
+        frame: WallFrame? = null,
+        builderBaseline: BuilderBaseline? = null
     ): AutoWallsScanReport {
-        val builder = frame?.let {
-            BuilderDetection.detect(it.lines, it.width, it.height, it.builderFaceAt)
+        val folded = frame?.let {
+            WallBuilderState.fold(
+                current = BuilderDetection.detect(
+                    it.lines, it.width, it.height, it.builderFaceAt
+                ),
+                previous = builderBaseline,
+                now = at
+            )
         }
+        val builder = folded?.reading
         val counters = frame?.counters()
         return AutoWallsScanReport(
             at = at,
@@ -223,7 +348,11 @@ object AutoWallsScan {
             builderBusy = builder?.busyBuilders,
             builderGoblinOffer = builder?.goblinBuilderOffer ?: false,
             builderGoblinKnown = builder?.goblinOfferKnown ?: false,
-            builderConfidence = builder?.confidence ?: 0f
+            builderApprentice = builder?.builderApprenticeHelper ?: false,
+            builderBob = builder?.bOBDetected ?: false,
+            builderConfidence = builder?.confidence ?: 0f,
+            builderEvidence = folded?.evidence ?: WallBuilderState.EVIDENCE_NONE,
+            builderAge = folded?.age.orEmpty()
         )
     }
 
@@ -257,6 +386,30 @@ object AutoWallsScan {
         gameForeground = isGameForeground(foregroundPackage),
         captured = false,
         reason = detail,
+        strategy = config.selection.strategy,
+        currency = config.selection.currency,
+        minConfidence = config.selection.minConfidence,
+        allowTapping = config.allowTapping
+    )
+
+    /**
+     * Another scan holds the screen, so this scan never started. Fail-closed
+     * (Round 3.5 conflict C1): a scan that cannot acquire the gate must not
+     * observe or scroll the list at all — a concurrent second scan would move
+     * rows between the other scan's capture and its reading.
+     */
+    fun gateRefused(
+        foregroundPackage: String?,
+        config: AutoWallsConfig,
+        at: Long = System.currentTimeMillis(),
+        scanId: Long = 0L
+    ): AutoWallsScanReport = AutoWallsScanReport(
+        at = at,
+        scanId = scanId,
+        foregroundPackage = foregroundPackage,
+        gameForeground = isGameForeground(foregroundPackage),
+        captured = false,
+        reason = "scan gate unavailable: another scan holds the screen",
         strategy = config.selection.strategy,
         currency = config.selection.currency,
         minConfidence = config.selection.minConfidence,

@@ -892,10 +892,24 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Builders: not detected"
+                                android:text="Builders: unknown (no imported profile) - upgrades blocked"
                                 android:textColor="#FBBF24"
                                 android:textSize="10sp"
                                 android:textStyle="bold" />
+
+                            <!-- Read-only scroll trace. The trace status line is
+                                 the normal entry: it records movement and where
+                                 the swipe lands without adding another button.
+                                 The 3-frame image capture is developer-only and
+                                 lives behind a long-press in debug builds. -->
+                            <TextView
+                                android:id="@+id/tvWallDiagStatus"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="Tap for a read-only list scroll trace (never taps or upgrades)."
+                                android:textColor="#94A3B8"
+                                android:textSize="10sp" />
                         </LinearLayout>
                     </LinearLayout>
                 </ScrollView>
@@ -935,6 +949,16 @@
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvWallRunStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text=""
+                    android:textColor="#FBBF24"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- RECOVERY STRIP -->

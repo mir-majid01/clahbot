@@ -254,6 +254,43 @@ class GameScreenEngineTest {
         assertEquals(GameState.UPGRADE_PANEL, observation.state)
     }
 
+    // ---- Round 3.4 Stage A: offer words vs the open menu --------------------
+
+    @Test
+    fun `offer words inside the open buildings and heroes menu do not make a popup`() {
+        // The Goblin Builder Offer card is an ordinary caption of the list, so
+        // offer/deal anchors on a menu-anchored frame must stay the upgrade
+        // panel, not close it as a popup.
+        val observation = engine.inspect(
+            frame(),
+            page(
+                line("Buildings & Heroes", 0.05f, 0.06f, 0.28f, 0.11f),
+                line("Wall x 254", 0.05f, 0.14f, 0.30f, 0.19f),
+                line("Goblin Builder Offer", 0.40f, 0.30f, 0.65f, 0.36f),
+                line("Limited time deal", 0.40f, 0.40f, 0.60f, 0.46f)
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.UPGRADE_PANEL, observation.state)
+        assertNull(observation.popupKind)
+    }
+
+    @Test
+    fun `a genuine shop offer popup away from the menu is still a popup`() {
+        // Same offer words, but no Buildings & Heroes / Wall x N anchor
+        // anywhere: the frame is a real offer dialog.
+        val observation = engine.inspect(
+            frame(draw = { drawRedX(it) }),
+            page(
+                line("Goblin Builder Offer", 0.35f, 0.30f, 0.65f, 0.38f),
+                line("Limited time deal", 0.35f, 0.42f, 0.60f, 0.50f)
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.POPUP, observation.state)
+        assertEquals(PopupKind.SHOP_OR_OFFER, observation.popupKind)
+    }
+
     @Test
     fun `the build panel caption alone identifies the upgrade panel`() {
         val observation = engine.inspect(

@@ -274,14 +274,19 @@ class WallMenuScanTest {
             1200
         )
 
-        assertTrue("a wall title is proof the list is open", state.headerDetected)
-        assertTrue(state.scanEnabled)
+        assertFalse("the caption itself was not readable", state.headerDetected)
+        assertTrue("a wall title is proof the list is open", state.scanEnabled)
+        assertTrue("the menu is structurally confirmed", state.menuConfidence > 0f)
         // The anchor row starts the list; the row above it is not list content.
         assertEquals(150, state.listTop)
         assertEquals(1200, state.listBottom)
         assertTrue(
-            "the fallback must say which title anchored it",
-            state.headerDetail.contains("Wall x 230")
+            "the fallback must say which structure confirmed the menu",
+            state.headerDetail.contains("menu visually confirmed by structure")
+        )
+        assertTrue(
+            "the fallback must name the wall title that anchored it",
+            state.headerDetail.contains("wallTitles=1")
         )
     }
 
@@ -298,7 +303,7 @@ class WallMenuScanTest {
             1200
         )
 
-        assertTrue(state.headerDetected)
+        assertFalse("the caption was not on this viewport", state.headerDetected)
         assertTrue(state.scanEnabled)
         assertEquals(660, state.listTop)
     }

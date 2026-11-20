@@ -56,7 +56,7 @@ class WallFrame(
         // otherwise the HUD strip at the very top is the only place a balance
         // can be. Without this cut the first list rows' prices — which sit high
         // on a tall frame — could be read as balances (the 16,000,000 bug).
-        val menuTop = WallMenu.inspect(lines, height)
+        val menuTop = WallMenu.inspect(lines, height, width)
             .takeIf { it.headerDetected }
             ?.listTop
             ?.takeIf { it > 0 }
@@ -71,6 +71,17 @@ class WallFrame(
 
     fun candidates(): List<WallCandidate> =
         WallDiscovery.discover(lines, height, currencyAt = currencyAt)
+
+    /**
+     * Optional OCR-free view of the list panel, attached by the Android adapter
+     * (Round 3.5 Stage D). Movement detection may never rest on OCR alone: a
+     * frame where OCR reads nothing proves nothing, and a frame where OCR reads
+     * the same repeated rows proves nothing either. The profile is coarse mean
+     * luminance bands over the panel region, so a scroll changes it even when
+     * every line of text is identical. Tests and headless callers leave it null
+     * and the verdict degrades to anchors-only, which the log states.
+     */
+    var visualProfile: (() -> WallListTraversal.WallVisualProfile?)? = null
 
     private companion object {
         /** Share of the frame height the top resource HUD can occupy. */
@@ -99,7 +110,24 @@ interface WallDevice {
     suspend fun observeAgain(): WallFrame? = observe()
 
     suspend fun tap(box: ScreenBox): Boolean
-    suspend fun scroll(): Boolean
+
+    /**
+     * The one-shot Build-hammer navigation tap Run now may send while
+     * "Allow tapping" is off. It is a distinct permission from the upgrade tap
+     * in [tap] (a dedicated gesture reason and a scoped navigation grant), it
+     * never starts a wall transaction, and it must only ever target the
+     * village Build button. Returning false means the gesture was not
+     * dispatched; the run then aborts without a fallback.
+     */
+    suspend fun tapBuildButton(box: ScreenBox): Boolean = false
+
+    /**
+     * One scroll swipe. [panel] is the list region the scanner measured on the
+     * current frame; when it is null the device falls back to its documented
+     * screen fractions and the dispatch log says so. The swipe is only ever a
+     * read-only list move: no selection, upgrade or confirmation here.
+     */
+    suspend fun scroll(panel: WallListTraversal.WallListPanel? = null): Boolean
 
     /**
      * Scrolls the list back up by at most [steps] controlled swipes to restore
@@ -107,7 +135,10 @@ interface WallDevice {
      * actually performed. Cancellation-safe callers invoke this from a
      * NonCancellable finally block.
      */
-    suspend fun scrollBack(steps: Int): Int = 0
+    suspend fun scrollBack(
+        steps: Int,
+        panel: WallListTraversal.WallListPanel? = null,
+    ): Int = 0
 
     /**
      * One corrective upward swipe inside the list panel, used when the
@@ -117,7 +148,8 @@ interface WallDevice {
      * The scanner goes through this seam instead of calling the accessibility
      * service directly, so the JVM tests can drive the restore path.
      */
-    suspend fun scrollUp(): Boolean = scrollBack(1) > 0
+    suspend fun scrollUp(panel: WallListTraversal.WallListPanel? = null): Boolean =
+        scrollBack(1, panel) > 0
 
     suspend fun wait(ms: Long)
     fun now(): Long

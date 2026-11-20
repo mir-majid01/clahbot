@@ -442,4 +442,111 @@ class WallDiscoveryTest {
         assertEquals(16, found.single().level)
         assertEquals(254, found.single().count)
     }
+
+    // ---- split / merged OCR lines -------------------------------------------
+
+    @Test
+    fun `a split wall title across two OCR lines is still recognized`() {
+        // OCR may emit "Wall x" on one line and "317" on the next within the
+        // same visual row. Neither line matches the title regex alone, but the
+        // combined text does.
+        val lines = listOf(
+            line("8", 100, 130, 20, 60),
+            line("Wall x", 100, 130),
+            line("317", 100, 130, 300, 340),
+            line("50,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        val found = WallDiscovery.discover(lines, 600) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+        assertEquals(8, wall.level)
+        assertEquals(317, wall.count)
+        assertEquals(50_000L, wall.price)
+        assertEquals("gold", wall.currency)
+    }
+
+    @Test
+    fun `a split wall title with x on the count line is recognized`() {
+        // OCR may emit "Wall" on one line and "x 317" on the next.
+        val lines = listOf(
+            line("8", 100, 130, 20, 60),
+            line("Wall", 100, 130),
+            line("x 317", 100, 130, 300, 340),
+            line("50,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        val found = WallDiscovery.discover(lines, 600) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+        assertEquals(317, wall.count)
+        assertEquals(50_000L, wall.price)
+    }
+
+    @Test
+    fun `a merged double wall title is rejected`() {
+        // Two wall titles merged into one OCR line must not be trusted.
+        val lines = listOf(
+            line("8", 100, 130, 20, 60),
+            line("Wall x 317 Wall x 50", 100, 130),
+            line("50,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        assertTrue(WallDiscovery.discover(lines, 600) { currencyAt(it) }.isEmpty())
+    }
+
+    @Test
+    fun `multiplication symbol variants are accepted`() {
+        // OCR may read "x" as "×" or drop it entirely; normalize removes
+        // non-letter/digit characters so both forms reduce to "wallx317".
+        val lines = listOf(
+            line("8", 100, 130, 20, 60),
+            line("Wall × 317", 100, 130),
+            line("50,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        val found = WallDiscovery.discover(lines, 600) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        assertEquals(WallRowState.IDENTIFIED, found.single().state)
+        assertEquals(317, found.single().count)
+    }
+
+    @Test
+    fun `wall variants with lowercase ocr confusion are accepted`() {
+        val lines = listOf(
+            line("8", 100, 130, 20, 60),
+            line("wa11 x 317", 100, 130),
+            line("50,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        val found = WallDiscovery.discover(lines, 600) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        assertEquals(WallRowState.IDENTIFIED, found.single().state)
+        assertEquals(317, found.single().count)
+    }
+
+    @Test
+    fun `excluded titles remain excluded even with combined lines`() {
+        // A merged line that happens to spell "wallx" plus digits of an
+        // excluded title must not become a wall.
+        val lines = listOf(
+            line("5", 100, 130, 20, 60),
+            line("Wall Ring", 100, 130),
+            line("1 000 000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "elixir")
+
+        assertTrue(WallDiscovery.discover(lines, 600) { currencyAt(it) }.isEmpty())
+    }
 }

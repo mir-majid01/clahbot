@@ -102,7 +102,13 @@ import com.clahbot.walls.AutoWallsScanReport
 import com.clahbot.walls.AutoWallsSession
 import com.clahbot.walls.AutoWallsState
 import com.clahbot.walls.BuilderDetection
+import com.clahbot.walls.RunNowPhase
+import com.clahbot.walls.WallBuilderAuthority
 import com.clahbot.walls.WallCurrency
+import com.clahbot.BuildConfig
+import com.clahbot.diag.DiagCaptureRunner
+import com.clahbot.walls.WallDevice
+import com.clahbot.walls.WallScrollTraceSource
 import com.clahbot.input.BuiltGesture
 import com.clahbot.input.GetEventDiscovery
 import com.clahbot.input.InputAccessManager
@@ -184,6 +190,16 @@ class FloatingMenuService : Service() {
     private var scanNowLink: Button? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
+
+    /** The running read-only diagnostic capture, if any. */
+    private var diagJob: Job? = null
+
+    /**
+     * Whether the developer-only 3-frame capture also stores crop images.
+     * The user-facing "Save images" switch is gone; the normal scroll trace
+     * stores its manifest only, and never runs continuous screenshots.
+     */
+    private var diagImagesEnabled = false
 
     /** Context with the controller size applied; every overlay dp/sp uses it. */
     private var uiContext: Context = this
@@ -284,7 +300,15 @@ class FloatingMenuService : Service() {
     /** Auto Walls 2.0 runtime cached for the attack counter feed; runs start fresh. */
     private var autoWallsRuntime: AutoWallsRuntime? = null
     private var autoWallsScanJob: Job? = null
-    private var autoWallsRunJob: Job? = null
+    /**
+     * Set synchronously on the click, before the coroutine that performs the
+     * scan is even created. The UI acknowledgement must never wait for capture
+     * or OCR work, and a second tap in the same frame must see an active scan.
+     */
+    private var autoWallsScanStarting = false
+
+    /** Latest Run-now phase, e.g. "opening Build menu"; shown while active. */
+    private var autoWallsPhase: String = ""
 
     private val autoWallsRepository: AutoWallsRepository
         get() = AutoWallsRepository.get(this)
@@ -1042,6 +1066,26 @@ class FloatingMenuService : Service() {
             haptic()
             startAutoWallsRun()
         }
+        // The trace status line is the ONLY normal diagnostic entry: a tap runs
+        // the read-only scroll trace (movement, measured panel, dispatch result,
+        // stop reason). The old "Diag 3 shots" button and "Save images" switch
+        // are gone from the overlay; the 3-frame image capture is developer-only
+        // and lives behind a long-press in a debug build.
+        view.findViewById<TextView>(R.id.tvWallDiagStatus)?.apply {
+            setOnClickListener {
+                haptic()
+                startDiagnosticScrollTrace()
+            }
+            setOnLongClickListener {
+                if (BuildConfig.DEBUG) {
+                    haptic()
+                    startDiagnosticCapture()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     private fun showTappingConfirm(view: View) {
@@ -1104,19 +1148,31 @@ class FloatingMenuService : Service() {
     }
 
     /**
-     * Builder state in the floating panel. Delegates to
-     * [BuilderDetection.panelLine] so the panel, the log and the tests share one
-     * format: `Builders: X/Y free · Z busy · Goblin offer: yes/no/unknown`.
+     * Builder availability in the floating panel.
+     *
+     * Authority is the imported village JSON (Village Planner). Until that
+     * profile interface is agreed the runtime has no validated builder numbers,
+     * so the line says `unknown … upgrades blocked`. The OCR reading of the
+     * builder strip is still shown, but explicitly labelled "not authority":
+     * it is device evidence for the log, never a licence to upgrade.
      */
     private fun builderReportText(report: AutoWallsScanReport?): String {
-        if (report == null) return "Builders: not detected - scan the wall list first"
-        return BuilderDetection.panelLine(
-            detected = report.builderDetected,
-            free = report.builderFree,
-            total = report.builderTotal,
-            busy = report.builderBusy,
-            goblinOffer = report.builderGoblinOffer,
-            goblinKnown = report.builderGoblinKnown
+        val ocr = report?.let {
+            BuilderDetection.panelLine(
+                detected = it.builderDetected,
+                free = it.builderFree,
+                total = it.builderTotal,
+                busy = it.builderBusy,
+                goblinOffer = it.builderGoblinOffer,
+                goblinKnown = it.builderGoblinKnown
+            )
+        }
+        // The planner-owned repository is the future source here. No interface
+        // exists yet, so the honest answer is Unknown and upgrades stay
+        // blocked; OCR must never be promoted to fill the gap.
+        return WallBuilderAuthority.panelLine(
+            availability = WallBuilderAuthority.unknownNoImportedProfile,
+            ocrDiagnostic = ocr
         )
     }
 
@@ -1133,8 +1189,16 @@ class FloatingMenuService : Service() {
             return head + "\n" + (report.reason ?: "screen not captured") + "\n" + balances
         }
         val picked = report.selected?.let {
-            "would pick L${it.level} ${it.currency} ${AutoWallsScan.priceLabel(it.price)}"
+            "planner pick L${it.level} ${it.currency} ${AutoWallsScan.priceLabel(it.price)}"
         } ?: "nothing eligible"
+        // Affordability is a separate verdict from detection and planner
+        // selection: a selected row the known balance cannot cover is called
+        // "not affordable", and an unreadable balance stays unknown.
+        val pay = when (report.selectedAffordable) {
+            true -> "affordable"
+            false -> "NOT affordable"
+            null -> "affordability unknown"
+        }
         // A refused scan (header not detected) is a different state from a
         // partial scan of an open list; both differ from rows we could not
         // fully read, so every state gets its own words.
@@ -1143,12 +1207,15 @@ class FloatingMenuService : Service() {
             report.bottomReached -> "bottom reached"
             else -> "partial scan"
         }
-        val body = "$listState · ${report.candidates.size} row(s) " +
+        val body = "$listState · ${report.candidates.size} detected row(s) " +
             "(${report.identifiedRows} identified · ${report.partialRows} partial · " +
             "${report.uncertainRows} uncertain)" + scanCoverageText(report) +
-            " · ${report.eligible.size} eligible · $picked"
+            " · ${report.eligible.size} planner-eligible · $picked · $pay"
         return head + "\n" + body +
             "\n" + balances +
+            (report.selectedAffordability
+                .takeIf { it.isNotBlank() && report.selected != null }
+                ?.let { "\n$it" } ?: "") +
             (report.scanNote?.let { "\n$it" } ?: "") +
             (report.reason?.let { "\n$it" } ?: "")
     }
@@ -1160,10 +1227,15 @@ class FloatingMenuService : Service() {
     private fun balanceLine(report: AutoWallsScanReport): String {
         val gold = report.goldBalance?.let { AutoWallsScan.priceLabel(it) } ?: "unreadable"
         val elixir = report.elixirBalance?.let { AutoWallsScan.priceLabel(it) } ?: "unreadable"
+        // The affordable count is null when the balance is unreadable: that is
+        // "unknown", never zero walls. The panel font cannot draw an arrow, so
+        // the separator is ASCII.
+        val goldWalls = report.affordableGold?.toString() ?: "unknown"
+        val elixirWalls = report.affordableElixir?.toString() ?: "unknown"
         return "Gold $gold" + (if (report.goldStale) " (stale)" else "") +
-            " → ${report.affordableGold} walls · " +
+            " -> up to $goldWalls walls · " +
             "Elixir $elixir" + (if (report.elixirStale) " (stale)" else "") +
-            " → ${report.affordableElixir} walls"
+            " -> up to $elixirWalls walls"
     }
 
     /** How many list viewports the last scan actually captured. */
@@ -1172,27 +1244,91 @@ class FloatingMenuService : Service() {
         return " · ${report.viewports} view(s)"
     }
 
-    /** One read-only scan from the controller: Clash is already on screen, so no countdown. */
-    private fun startAutoWallsScan() {
-        if (autoWallsScanJob?.isActive == true) {
-            toast("A scan is already running")
+    /** True while the manual scan or Run now holds the single scan slot. */
+    private fun wallScanActive(): Boolean =
+        autoWallsScanStarting || autoWallsScanJob?.isActive == true
+
+    /**
+     * Locks both scan buttons while a scan runs and names the live phase in
+     * `tvWallRunStatus`. A second tap therefore cannot queue a duplicate
+     * gesture, and the panel never repeats a "scan already running" toast: the
+     * active phase is the state.
+     */
+    private fun setWallScanBusy(busy: Boolean, phase: String = "") {
+        val view = controllerView ?: return
+        view.findViewById<TextView>(R.id.btnWallScan)?.isEnabled = !busy
+        view.findViewById<TextView>(R.id.btnWallRun)?.isEnabled = !busy
+        val status = view.findViewById<TextView>(R.id.tvWallRunStatus) ?: return
+        if (busy) {
+            if (phase.isNotBlank()) autoWallsPhase = phase
+            status.text = if (autoWallsPhase.isBlank()) {
+                "SCAN ACTIVE"
+            } else {
+                "SCAN ACTIVE - " + autoWallsPhase
+            }
+            status.setTextColor(Color.parseColor("#FBBF24"))
+        } else {
+            autoWallsPhase = ""
+            status.setTextColor(Color.parseColor("#94A3B8"))
+        }
+    }
+
+    /**
+     * The single scan entry point. `Scan screen` reads the list as it is;
+     * `Run now` opens the Build menu itself and then scans. Only one scan may
+     * run at a time, so both buttons are locked while it holds the screen.
+     *
+     * Run now uses the same read-only scanner: the only gesture it may add is
+     * the one `scan-open-build-menu` navigation tap. It never taps a wall row,
+     * confirms an upgrade, spends Gems or accepts an offer, and it does not
+     * require [AutoWallsConfig.allowTapping].
+     */
+    private fun launchAutoWallsScan(runNow: Boolean) {
+        val clickedAt = System.currentTimeMillis()
+        if (wallScanActive()) {
+            // The phase line is already the active-scan state; keep it current
+            // and do not start a second scan or send another toast.
+            setWallScanBusy(true)
+            return
+        }
+        // Acknowledge the tap before any work that can take time. The slot is
+        // locked, both scan buttons are disabled and the panel names the state
+        // synchronously, so a slow capture/OCR pass can never look like a
+        // dropped click.
+        autoWallsScanStarting = true
+        setWallScanBusy(true, STARTING_SCAN_LABEL)
+        val shownAt = System.currentTimeMillis()
+        AppEventLog.log("auto-walls-timing click-received at=$clickedAt runNow=$runNow")
+        AppEventLog.log(
+            "auto-walls-timing starting-displayed at=$shownAt " +
+                "sinceClickMs=${shownAt - clickedAt} label=\"$STARTING_SCAN_LABEL\""
+        )
+        val config = autoWallsRepository.loadConfig()
+        if (runNow && !config.enabled) {
+            autoWallsScanStarting = false
+            setWallScanBusy(false)
+            toast("Turn Auto Walls on first")
             return
         }
         // Defensive mirror: the panel may not have been refreshed since the user
         // last changed the switch. The scan's own swipes are the only wall
         // gesture that survives either way.
         (sharedGestureAuthority ?: GestureAuthority.shared())
-            .setAllowWallTapping(autoWallsRepository.loadConfig().allowTapping)
+            .setAllowWallTapping(config.allowTapping)
         hapticEvent()
-        toast("Scanning the wall list…")
         autoWallsScanJob = scope.launch {
             val result = withContext(Dispatchers.Default) {
                 try {
                     AutoWallsScanner(
                         repository = autoWallsRepository,
-                        device = AutoWallsDevice(gameEngine, resultsReader, sharedGestureAuthority),
-                        log = { message -> AppEventLog.log(message) }
-                    ).scan()
+                        device = AutoWallsDevice(gameEngine, resultsReader, GestureAuthority.shared()),
+                        log = { message -> AppEventLog.log(message) },
+                        startedAtMillis = clickedAt,
+                        onPhase = { phase, detail ->
+                            AppEventLog.log("auto-walls-ui phase=${phase.name} $detail")
+                            scope.launch { setWallScanBusy(true, phase.label()) }
+                        }
+                    ).let { scanner -> if (runNow) scanner.runNow() else scanner.scan() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1204,77 +1340,143 @@ class FloatingMenuService : Service() {
                 }
             }
             refreshAutoWalls()
+            setWallScanBusy(false)
+            autoWallsScanStarting = false
+            // Detection, planner selection and affordability stay distinct in
+            // the toast as well: a selected row the account cannot pay for is
+            // never announced as a ready upgrade.
+            val summary = result.selected?.let { row ->
+                val pay = when (result.selectedAffordable) {
+                    true -> "affordable"
+                    false -> "not affordable"
+                    null -> "affordability unknown"
+                }
+                "Scan done - planner pick L${row.level} ${row.currency} ($pay)"
+            } ?: (result.reason ?: "Scan done")
+            toast(summary)
+        }
+    }
+
+    /** Manual diagnostic: read the wall list already on screen. */
+    private fun startAutoWallsScan() = launchAutoWallsScan(runNow = false)
+
+    /**
+     * One read-only diagnostic capture: three frames of the screen as it is,
+     * with the evidence written to `filesDir/diag/<id>/`.
+     *
+     * This is the temporary Round 3.1 evidence mode. It deliberately has no
+     * gesture path at all: the capture runner can only read the screen, and a
+     * capture that cannot be trusted is reported as a failure instead of being
+     * "fixed" by touching the game.
+     */
+    private fun startDiagnosticScrollTrace() {
+        if (diagJob?.isActive == true) {
+            toast("A diagnostic capture is already running")
+            return
+        }
+        // Read-only scroll trace (Round 3.5 Stage D): it walks the wall list
+        // viewport by viewport and records, per step, the measured panel, the
+        // swipe the production geometry dispatched, the dispatch result and the
+        // movement verdict. The only gesture it dispatches is the scanner's own
+        // `scan-scroll` list swipe through the shared GestureAuthority: it never
+        // selects a row, taps an upgrade, confirms a dialog or enables tapping.
+        val status = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+        status?.text = "SCROLL TRACE ACTIVE — read-only list traversal…"
+        status?.setTextColor(Color.parseColor("#FBBF24"))
+        hapticEvent()
+        diagJob = scope.launch {
+            val device = autoWallsTraceDevice()
+            if (device == null) {
+                status?.text = "SCROLL TRACE FAILED — no gesture authority bound"
+                status?.setTextColor(Color.parseColor("#F87171"))
+                return@launch
+            }
+            val result = withContext(Dispatchers.Default) {
+                DiagCaptureRunner(
+                    context = this@FloatingMenuService,
+                    engine = gameEngine,
+                    reader = resultsReader,
+                    imagesEnabled = diagImagesEnabled
+                ).runTrace(device, DIAG_SCROLL_TRACE_STEPS)
+            }
+            val error = result.error
+            if (error != null) {
+                status?.text = "SCROLL TRACE FAILED — $error"
+                status?.setTextColor(Color.parseColor("#F87171"))
+                return@launch
+            }
+            val session = result.session
+            val moved = session?.scrollMovementObserved == true
+            status?.text = "TRACE DONE — ${session?.observations?.size ?: 0} viewports · " +
+                "moved=${if (moved) "yes" else "no"} · " +
+                (session?.scrollTrace?.lastOrNull()?.stopReason ?: "still running")
+            status?.setTextColor(if (moved) Color.parseColor("#34D399") else Color.parseColor("#F87171"))
             toast(
-                result.selected?.let { "Scan done — would pick L${it.level}" }
-                    ?: (result.reason ?: "Scan done")
+                if (moved) "Scroll trace saved — the list moved" else
+                    "Scroll trace saved — the list never moved; the swipe is not reaching it"
             )
         }
     }
 
-    /**
-     * A manual run of the Auto Walls 2.0 loop. The attack playback is parked
-     * through the same gate the taught wait screens use, the machine runs, and
-     * afterwards the attack resumes — or restarts if nothing was playing.
-     */
-    private fun startAutoWallsRun() {
-        if (autoWallsRunJob?.isActive == true) {
-            toast("A wall run is already going")
+    /** The device seam the trace scrolls through; null when nothing is bound. */
+    private fun autoWallsTraceDevice(): WallDevice? {
+        val authority = sharedGestureAuthority ?: GestureAuthority.shared()
+        if (authority.wallTxnSessionId() != null) return null
+        return AutoWallsDevice(
+            engine = gameEngine,
+            reader = resultsReader,
+            gestureAuthority = authority,
+            sessionId = TRACE_SESSION_ID
+        )
+    }
+
+    private fun startDiagnosticCapture() {
+        if (diagJob?.isActive == true) {
+            toast("A diagnostic capture is already running")
             return
         }
-        val config = autoWallsRepository.loadConfig()
-        if (!config.enabled) {
-            toast("Turn Auto Walls on first")
-            return
-        }
-        (sharedGestureAuthority ?: GestureAuthority.shared())
-            .setAllowWallTapping(config.allowTapping)
+        val status = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+        status?.text = "DIAG ACTIVE — capturing 3 frames (read-only, no gestures)…"
+        status?.setTextColor(Color.parseColor("#FBBF24"))
         hapticEvent()
-        toast("Auto Walls run starting…")
-        autoWallsRunJob = scope.launch {
-            val hadPlayback = player?.isRunning() == true
-            player?.setGateHeld(true)
-            var result: AutoWallsRuntime.Outcome? = null
-            try {
-                result = withContext(Dispatchers.Default) {
-                    val session = AutoWallsSession(autoWallsRepository)
-                    session.start(allowTapping = config.allowTapping)
-                    AutoWallsRuntime(
-                        session = session,
-                        device = AutoWallsDevice(gameEngine, resultsReader, sharedGestureAuthority),
-                        log = { message -> AppEventLog.log(message) }
-                    ).run(manual = true)
-                }
-                val outcome = result
-                AppEventLog.log(
-                    "auto-walls run: ${outcome.state} ${outcome.reason} " +
-                        "verified=${outcome.verifiedUpgrades}"
-                )
-                BotState.setStatus(
-                    if (outcome.verifiedUpgrades > 0) {
-                        "Auto Walls: ${outcome.verifiedUpgrades} upgrade(s) verified"
-                    } else {
-                        "Auto Walls: ${outcome.reason}"
-                    }
-                )
-            } finally {
-                withContext(NonCancellable) {
-                    player?.setGateHeld(false)
-                    val outcome = result
-                    val finished = when {
-                        outcome == null -> false
-                        !config.allowTapping -> false
-                        else -> outcome.verifiedUpgrades > 0 ||
-                            outcome.state == AutoWallsState.COOLDOWN
-                    }
-                    if (finished && !hadPlayback) {
-                        macros.firstOrNull { it.id == BotState.selectedMacroId.value }
-                            ?.let { startPlayback(it) }
-                    }
-                    refreshAutoWalls()
-                }
+        val images = diagImagesEnabled
+        diagJob = scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                DiagCaptureRunner(
+                    context = this@FloatingMenuService,
+                    engine = gameEngine,
+                    reader = resultsReader,
+                    imagesEnabled = images
+                ).run()
             }
+            val line = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+            val error = result.error
+            if (error != null) {
+                line?.text = "DIAG FAILED — $error"
+                line?.setTextColor(Color.parseColor("#F87171"))
+                toast("Diagnostic capture failed")
+                return@launch
+            }
+            val session = result.session
+            val write = result.write
+            line?.text = "DIAG DONE — ${result.successfulCaptures}/3 usable" +
+                (write?.directoryPath?.let { " · $it" } ?: "")
+            line?.setTextColor(Color.parseColor("#34D399"))
+            toast("Diagnostic saved — ${result.successfulCaptures}/3 captures usable")
         }
     }
+
+    /**
+     * Run now: an automated Build-menu-to-wall-list scan.
+     *
+     * It is the same single-slot scan as `Scan screen`, so the two can never
+     * scroll the list at the same time. The scanner decides the screen state,
+     * taps Build only when the panel is closed and the screen is confidently
+     * the village, waits for the panel to be visually confirmed, then scans.
+     * It never taps a wall row, confirms an upgrade, spends Gems or accepts an
+     * offer, and `allowWallTapping` stays off.
+     */
+    private fun startAutoWallsRun() = launchAutoWallsScan(runNow = true)
 
     private fun dragListener(
         params: WindowManager.LayoutParams,
@@ -6430,7 +6632,7 @@ class FloatingMenuService : Service() {
     private fun ensureAutoWallsRuntime(): AutoWallsRuntime {
         autoWallsRuntime?.let { return it }
         val session = AutoWallsSession(AutoWallsRepository.get(this))
-        val device = AutoWallsDevice(gameEngine, resultsReader, sharedGestureAuthority)
+        val device = AutoWallsDevice(gameEngine, resultsReader, GestureAuthority.shared())
         return AutoWallsRuntime(
             session = session,
             device = device,
@@ -6471,6 +6673,19 @@ class FloatingMenuService : Service() {
     }
 
     companion object {
+        /** Immediate acknowledgement shown before the scan's first capture. */
+        private const val STARTING_SCAN_LABEL = "Starting scan..."
+        /** How many viewports a wall-list scroll trace may read before it must stop. */
+        private const val DIAG_SCROLL_TRACE_STEPS = 8
+
+        /**
+         * Session id the read-only scroll trace dispatches its swipes under.
+         * It is not a wall-upgrade transaction and never takes exclusive
+         * ownership; it exists so the GESTURE log names the trace's swipes
+         * distinctly from the scan's.
+         */
+        private const val TRACE_SESSION_ID = 0x5452ACE1L
+
         private const val PANEL_LANDSCAPE_W = 340
         private const val PANEL_LANDSCAPE_H = 300
         private const val PANEL_PORTRAIT_W = 320

@@ -15,6 +15,7 @@ import com.clahbot.game.GameState
 import com.clahbot.game.PopupKind
 import com.clahbot.game.ScreenObservation
 import com.clahbot.gesture.GestureAuthority
+import com.clahbot.gesture.GesturePriority
 import com.clahbot.results.AppResultsReader
 import com.clahbot.results.ScreenHash
 import com.clahbot.service.ClahAccessibilityService
@@ -23,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One observe-act helper shared by the watchdog and the wall upgrader: capture
@@ -48,14 +50,32 @@ class RecoveryAgent(
         return Reading(frame, observation)
     }
 
+    private val sessionId: Long = nextRecoverySessionId()
+
+    /**
+     * The shared authority: the watchdog must never create a second one, or
+     * the recovery gestures would bypass the single dispatch point.
+     */
+    private val auth: GestureAuthority
+        get() = gestureAuthority ?: GestureAuthority.shared()
+
     private val gi: GameInput
-        get() = GameInput(
-            // The shared authority is the app-wide singleton: the watchdog must
-            // never create a second one, or the recovery gestures would bypass
-            // the single dispatch point.
-            gestureAuthority ?: GestureAuthority.shared(),
-            System.currentTimeMillis()
-        )
+        get() = GameInput(auth, sessionId)
+
+    /**
+     * Releases the EXCLUSIVE ownership a recovery tap may have claimed.
+     *
+     * Preflight claims ownership BEFORE the later checks (scan gate, screen
+     * state, forbidden regions) can refuse the command, so a refused tap
+     * would otherwise leave this session owning the screen forever and block
+     * every other wall gesture until the user presses Stop. Releasing with
+     * the session id after every tap attempt — success or refusal — closes
+     * that leak (Round 3.5 conflict C2). It only releases when this session
+     * actually holds the transaction, never the wall upgrader's.
+     */
+    private fun releaseOwnership() {
+        auth.endWallTxn(sessionId)
+    }
 
     /** Global BACK through the shared GestureAuthority. */
     suspend fun globalBack(
@@ -132,7 +152,18 @@ class RecoveryAgent(
             }
             return
         }
-        gi.tapBox(target, frame, owner = "RecoveryWatchdog", reason = "recovery-tap")
+        try {
+            // RECOVERY priority: exempt from the wall-tapping switch (Round 3.5
+            // conflict C3) but subject to every other preflight check — scan
+            // gate, exclusive ownership, screen state, forbidden regions.
+            gi.tapBox(
+                target, frame,
+                owner = "RecoveryWatchdog", reason = "recovery-tap",
+                priority = GesturePriority.RECOVERY
+            )
+        } finally {
+            releaseOwnership()
+        }
     }
 
     /** Return Home on the results / searching screens by caption. */
@@ -151,12 +182,29 @@ class RecoveryAgent(
             reading.frame.bitmap.width,
             reading.frame.bitmap.height
         )
-        gi.tapBox(box, reading.frame, owner = "RecoveryWatchdog", reason = "recovery-go-home")
+        try {
+            gi.tapBox(
+                box, reading.frame,
+                owner = "RecoveryWatchdog", reason = "recovery-go-home",
+                priority = GesturePriority.RECOVERY
+            )
+        } finally {
+            releaseOwnership()
+        }
     }
 
     companion object {
         const val RECOVERY_TRIES = 3
         const val RECOVERY_RETRY_MS = 800L
+
+        /**
+         * Session ids for recovery gestures. A stable id per agent instance
+         * (previously a fresh one was minted on every `gi` access, which
+         * permanently occupied the wall-transaction slot — conflict C2).
+         */
+        private val SESSION_SEQ = AtomicLong(1_000_000L)
+
+        fun nextRecoverySessionId(): Long = SESSION_SEQ.incrementAndGet()
     }
 }
 

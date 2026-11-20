@@ -46,8 +46,12 @@ class BuilderDetectionTest {
     fun goblinBuilderOfferIsNotAnIndependentRegularBuilder() {
         val reading = BuilderDetection.detect(listOf(line("Goblin Builder available")))
 
-        assertEquals(BuilderDetection.Status.NONE_AVAILABLE, reading.status)
-        assertTrue(reading.goblinBuilderOffer)
+        // An OCR keyword is not proof of the Gem-paid offer (Next Update).
+        // Without a goblin FACE the answer stays unknown, so the panel shows
+        // "Goblin offer: unknown" instead of claiming it is available.
+        assertEquals(BuilderDetection.Status.UNCERTAIN, reading.status)
+        assertFalse(reading.goblinBuilderOffer)
+        assertFalse(reading.goblinOfferKnown)
         assertNull(reading.freeBuilders)
         assertFalse(reading.isAvailable)
     }
@@ -158,8 +162,9 @@ class BuilderDetectionTest {
         assertEquals(BuilderDetection.Status.AVAILABLE, reading.status)
         assertEquals(2, reading.freeBuilders)
         assertEquals(5, reading.totalBuilders)
-        assertTrue(reading.goblinBuilderOffer)
-        assertTrue(reading.goblinOfferKnown)
+        // The keyword does not become an offer claim: only a goblin face does.
+        assertFalse(reading.goblinBuilderOffer)
+        assertFalse(reading.goblinOfferKnown)
         assertTrue(reading.isAvailable)
     }
 
@@ -420,7 +425,7 @@ class BuilderDetectionTest {
         assertEquals(5, reading.totalBuilders)
         assertEquals(0, reading.busyBuilders)
         assertFalse(reading.goblinBuilderOffer)
-        assertEquals("Builders: 5/5 free · 0 busy · Goblin offer: no", reading.panelLine())
+        assertEquals("Builders: 5/5 free · 0 busy · Goblin offer: unknown", reading.panelLine())
     }
 
     @Test
@@ -436,7 +441,7 @@ class BuilderDetectionTest {
         assertEquals(5, reading.totalBuilders)
         assertEquals(3, reading.busyBuilders)
         assertFalse(reading.goblinBuilderOffer)
-        assertEquals("Builders: 2/5 free · 3 busy · Goblin offer: no", reading.panelLine())
+        assertEquals("Builders: 2/5 free · 3 busy · Goblin offer: unknown", reading.panelLine())
     }
 
     @Test

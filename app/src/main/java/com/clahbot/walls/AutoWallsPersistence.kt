@@ -45,7 +45,8 @@ class AutoWallsRepository internal constructor(
     private val runFile: File,
     private val historyFile: File,
     private val triggerFile: File = File(configFile.parentFile, TRIGGER_FILE),
-    private val scanFile: File = File(configFile.parentFile, SCAN_FILE)
+    private val scanFile: File = File(configFile.parentFile, SCAN_FILE),
+    private val builderFile: File = File(configFile.parentFile, BUILDER_FILE)
 ) {
 
     constructor(context: Context) : this(
@@ -68,6 +69,26 @@ class AutoWallsRepository internal constructor(
     @Synchronized
     fun saveConfig(config: AutoWallsConfig) {
         write(configFile, gson.toJson(StoredConfig.from(config)))
+    }
+
+    /**
+     * Round 3.5 conflict C6: a restart never auto-enables real upgrade taps.
+     * The persisted `allowTapping` field is UI switch state; when the
+     * process's first repository instance is created it is cleared once, so
+     * after every app restart the user must re-confirm the two-step switch
+     * before any run can tap. The single dispatch gate remains the parameter
+     * passed to [AutoWallsSession.start] — never this file.
+     */
+    @Synchronized
+    internal fun clearTappingOnProcessStart() {
+        val config = loadConfig()
+        if (config.allowTapping) {
+            saveConfig(config.copy(allowTapping = false))
+            AppEventLog.log(
+                "auto-walls-2.0 restart: tapping confirmation cleared, " +
+                    "re-confirm the switch to enable taps"
+            )
+        }
     }
 
     // ---- combined trigger settings + counters ------------------------------
@@ -185,6 +206,27 @@ class AutoWallsRepository internal constructor(
     @Synchronized
     fun saveScan(report: AutoWallsScanReport) {
         write(scanFile, gson.toJson(StoredScan.from(report)))
+    }
+
+    // ---- last validated builder reading ------------------------------------
+    //
+    // The builder strip does not change while the wall list is being scrolled
+    // and no upgrade happens, so a validated `1/6 free` reading stays true
+    // across scans. Persisting it separately lets the next scan report
+    // "retained (12s ago)" instead of destroying a good count with one
+    // unreadable follow-up frame.
+
+    @Synchronized
+    fun loadBuilderBaseline(): BuilderBaseline? =
+        readChecked(builderFile, StoredBuilder::class.java)?.toBaseline()
+
+    @Synchronized
+    fun saveBuilderBaseline(baseline: BuilderBaseline?) {
+        if (baseline == null) {
+            builderFile.delete()
+            return
+        }
+        write(builderFile, gson.toJson(StoredBuilder.from(baseline)))
     }
 
     // ---- restart recovery --------------------------------------------------
@@ -322,7 +364,12 @@ class AutoWallsRepository internal constructor(
                 currency = currency.enumOr(WallCurrency.BOTH),
                 minConfidence = (minConfidence ?: 0.6f).coerceIn(0f, 1f)
             ),
-            // Persisted user preference: tapping stays as the user left it.
+            // UI switch state: stored so the overlay can display it. This is
+            // NOT the dispatch gate — the single gate source is the parameter
+            // to AutoWallsSession.start(), which the controller supplies from
+            // this field only after the user's two-step confirm. The process's
+            // first AutoWallsRepository instance clears it (C6), so a restart
+            // always begins with tapping off.
             allowTapping = allowTapping,
             // Corrupt values must not turn into endless scrolling.
             maxScrolls = (maxScrolls ?: 4).coerceIn(0, 20)
@@ -450,7 +497,20 @@ class AutoWallsRepository internal constructor(
         val builderGoblinOffer: Boolean = false,
         /** True when the stored frame actually answered the Goblin-offer question. */
         val builderGoblinKnown: Boolean = false,
+        /** Builder's Apprentice seen; separate from regular/Goblin builders. */
+        val builderApprentice: Boolean = false,
+        /** BOB seen; separate from regular/Goblin builders. */
+        val builderBob: Boolean = false,
         val builderConfidence: Float? = null,
+        /** live / retained / none (Round 3.5 Next Update). */
+        val builderEvidence: String? = null,
+        /** Age label of a retained builder reading. */
+        val builderAge: String? = null,
+        /** Affordability of the planner-selected row; null = unknown. */
+        val selectedAffordable: Boolean? = null,
+        val selectedAffordability: String? = null,
+        /** Scan identity (Round 3.5 conflict C8); old files load as 0. */
+        val scanId: Long = 0L,
         override val schemaVersion: Int = 0
     ) : StoredFile {
         fun toReport(): AutoWallsScanReport = AutoWallsScanReport(
@@ -490,7 +550,16 @@ class AutoWallsRepository internal constructor(
             builderBusy = builderBusy?.takeIf { it >= 0 },
             builderGoblinOffer = builderGoblinOffer,
             builderGoblinKnown = builderGoblinKnown,
-            builderConfidence = (builderConfidence ?: 0f).coerceIn(0f, 1f)
+            builderApprentice = builderApprentice,
+            builderBob = builderBob,
+            builderConfidence = (builderConfidence ?: 0f).coerceIn(0f, 1f),
+            builderEvidence = builderEvidence.orEmpty(),
+            builderAge = builderAge.orEmpty(),
+            selectedAffordable = selectedAffordable,
+            selectedAffordability = selectedAffordability.orEmpty(),
+            // 0 marks a report built outside a gate-owning scan, or a scan
+            // written by an older build (conflict C8).
+            scanId = scanId
         )
 
         companion object {
@@ -526,7 +595,14 @@ class AutoWallsRepository internal constructor(
                 builderBusy = report.builderBusy,
                 builderGoblinOffer = report.builderGoblinOffer,
                 builderGoblinKnown = report.builderGoblinKnown,
+                builderApprentice = report.builderApprentice,
+                builderBob = report.builderBob,
                 builderConfidence = report.builderConfidence,
+                builderEvidence = report.builderEvidence,
+                builderAge = report.builderAge,
+                selectedAffordable = report.selectedAffordable,
+                selectedAffordability = report.selectedAffordability,
+                scanId = report.scanId,
                 schemaVersion = SCHEMA_VERSION
             )
         }
@@ -592,6 +668,60 @@ class AutoWallsRepository internal constructor(
         }
     }
 
+    /**
+     * The last validated builder reading. Kept in its own file so a scan that
+     * cannot read the strip never destroys the last good count.
+     */
+    private data class StoredBuilder(
+        val free: Int? = null,
+        val total: Int? = null,
+        val busy: Int? = null,
+        val goblinOffer: Boolean = false,
+        val goblinKnown: Boolean = false,
+        /** Builder's Apprentice seen on the same validated frame. */
+        val apprentice: Boolean = false,
+        /** BOB seen on the same validated frame. */
+        val bob: Boolean = false,
+        val confidence: Float? = null,
+        val at: Long = 0L,
+        val evidence: String? = null,
+        override val schemaVersion: Int = 0
+    ) : StoredFile {
+        fun toBaseline(): BuilderBaseline? {
+            val freeValue = free?.takeIf { it >= 0 } ?: return null
+            val totalValue = total?.takeIf { it >= 0 } ?: return null
+            if (freeValue > totalValue) return null
+            return BuilderBaseline(
+                free = freeValue,
+                total = totalValue,
+                busy = (busy ?: (totalValue - freeValue)).coerceAtLeast(0),
+                goblinOffer = goblinOffer,
+                goblinKnown = goblinKnown,
+                apprentice = apprentice,
+                bob = bob,
+                confidence = (confidence ?: 0f).coerceIn(0f, 1f),
+                at = at.coerceAtLeast(0L),
+                evidence = evidence.orEmpty().ifEmpty { "builder strip" }
+            )
+        }
+
+        companion object {
+            fun from(baseline: BuilderBaseline) = StoredBuilder(
+                free = baseline.free,
+                total = baseline.total,
+                busy = baseline.busy,
+                goblinOffer = baseline.goblinOffer,
+                goblinKnown = baseline.goblinKnown,
+                apprentice = baseline.apprentice,
+                bob = baseline.bob,
+                confidence = baseline.confidence,
+                at = baseline.at,
+                evidence = baseline.evidence,
+                schemaVersion = SCHEMA_VERSION
+            )
+        }
+    }
+
     private data class StoredHistory(
         /** Nullable: Gson bypasses the constructor, so a missing key arrives as null. */
         val entries: List<StoredHistoryEntry>? = null,
@@ -630,6 +760,7 @@ class AutoWallsRepository internal constructor(
         private const val HISTORY_FILE = "auto_walls_history.json"
         private const val TRIGGER_FILE = "auto_walls_trigger.json"
         private const val SCAN_FILE = "auto_walls_scan.json"
+        private const val BUILDER_FILE = "auto_walls_builder.json"
         private const val SCHEMA_VERSION = 1
 
         private const val MAX_HISTORY = 200
@@ -651,7 +782,16 @@ class AutoWallsRepository internal constructor(
 
         fun get(context: Context): AutoWallsRepository =
             instance ?: synchronized(this) {
-                instance ?: AutoWallsRepository(context.applicationContext).also { instance = it }
+                instance ?: AutoWallsRepository(context.applicationContext).also { created ->
+                    instance = created
+                    // Round 3.5 conflict C6: the process's first repository
+                    // instance clears the persisted tapping confirmation, so
+                    // a restart always begins with tapping off and the user
+                    // must re-confirm the switch. Fires once per process —
+                    // a service recreation within a live process does not
+                    // wipe a switch the user just confirmed.
+                    created.clearTappingOnProcessStart()
+                }
             }
     }
 }
@@ -681,7 +821,11 @@ class AutoWallsSession(
     fun start(allowTapping: Boolean = false): AutoWallsMachine {
         val recovered = repository.recover(now())
         recovery = recovered
-        // The tap gate is supplied by the build/runner, never restored from disk.
+        // The tap gate is supplied by the build/runner — never restored from
+        // disk here. The stored config field is UI switch state only; the
+        // process's first repository instance clears it once per restart
+        // (conflict C6), so the controller can only pass true after the
+        // user's two-step confirm in this process.
         val config = recovered.config.copy(allowTapping = allowTapping)
         // A run boundary resets the per-run upgrade counter (PRD §5.4). Without
         // this the persisted count would survive into the next run and

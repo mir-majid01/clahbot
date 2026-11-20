@@ -87,8 +87,12 @@ object WallSelection {
                 matchesCurrency(it.currency, config.currency)
         }
 
-    /** Unknown/other currencies are never selected — only the chosen gold/elixir. */
-    private fun matchesCurrency(currency: String, filter: WallCurrency): Boolean = when (filter) {
+    /**
+     * Unknown/other currencies are never selected — only the chosen gold/elixir.
+     * Public so the profile planner ([com.clahbot.walls.village.WallPriorityQueue])
+     * applies exactly this rule instead of a second copy.
+     */
+    fun matchesCurrency(currency: String, filter: WallCurrency): Boolean = when (filter) {
         WallCurrency.GOLD -> currency == "gold"
         WallCurrency.ELIXIR -> currency == "elixir"
         WallCurrency.BOTH -> currency == "gold" || currency == "elixir"

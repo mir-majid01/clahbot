@@ -28,7 +28,7 @@ sealed class PreflightResult {
     data class Cancel(val reason: String) : PreflightResult()
 }
 
-enum class GesturePriority { MANUAL, WALL_UPGRADE, ATTACK_MACRO, TRIGGER, SHARED }
+enum class GesturePriority { MANUAL, WALL_UPGRADE, ATTACK_MACRO, TRIGGER, RECOVERY, SHARED }
 
 enum class ScreenOwnership { EXCLUSIVE, SHARED, NONE }
 
@@ -54,7 +54,14 @@ data class GestureCommand(
     /** Component that requested the gesture, for the GESTURE log line. */
     val owner: String = "unknown",
     /** Why the gesture was requested (e.g. "scan-scroll"), for the GESTURE log. */
-    val reason: String = ""
+    val reason: String = "",
+    /**
+     * Extra dispatch timeout beyond the kind default. Multi-stroke custom
+     * descriptions (macro playback) can legitimately take longer than a
+     * plain tap; without this the authority would report a timed-out
+     * gesture the system is still executing.
+     */
+    val extraTimeoutMs: Long = 0L,
 ) {
     val targetBox: ScreenBox?
         get() = when (kind) {
@@ -105,6 +112,20 @@ class GestureAuthority {
      */
     @Volatile
     private var allowWallTapping = false
+
+    /**
+     * Session id that currently holds a one-shot SCAN NAVIGATION grant.
+     *
+     * "Allow tapping" off protects wall selection/upgrade/confirm/Gem taps.
+     * Opening the Buildings & Heroes panel from the village is neither of
+     * those: Run now must be able to tap the Build hammer, and it may do
+     * nothing else. That permission is therefore scoped separately from the
+     * scan-scroll exception: a distinct session token, a distinct reason and a
+     * single tap. It never widens [isScanScroll] and it never authorises a
+     * tap inside the wall list.
+     */
+    @Volatile
+    private var scanNavigationSession = 0L
 
     /** Holds exclusive screen ownership while a wall-upgrade transaction runs. */
     @Volatile
@@ -165,12 +186,46 @@ class GestureAuthority {
             command.reason.startsWith(SCAN_SCROLL_REASON_PREFIX)
 
     /**
-     * True when the command belongs to the wall pipeline (Auto Walls scan,
-     * Auto Walls upgrade, or a recorded wall macro).
+     * Grants one Build-hammer navigation tap to [sessionId]. The scanner calls
+     * this immediately before the tap and always releases it in a finally
+     * block, so the permission cannot outlive the navigation attempt.
      */
-    private fun isWallPipeline(command: GestureCommand): Boolean =
+    fun beginScanNavigation(sessionId: Long) {
+        scanNavigationSession = sessionId
+    }
+
+    /** Releases the navigation grant for [sessionId] (only that session). */
+    fun endScanNavigation(sessionId: Long) {
+        if (scanNavigationSession == sessionId) scanNavigationSession = 0L
+    }
+
+    /**
+     * True for the single Build-hammer tap Run now is allowed to send while
+     * tapping is off. It requires the scoped navigation session, the exact
+     * reason and the scanner's owner: it is not a general tap exception, it
+     * cannot be reused for a second tap, and it does not cover the wall list.
+     */
+    fun isScanNavigation(command: GestureCommand): Boolean =
+        command.kind is GestureCommand.Kind.Tap &&
+            command.owner == SCAN_SCROLL_OWNER &&
+            command.reason == SCAN_NAVIGATION_REASON &&
+            command.sessionId != 0L &&
+            command.sessionId == scanNavigationSession
+
+    /**
+     * True when the command belongs to the wall pipeline (Auto Walls scan,
+     * Auto Walls upgrade, or a recorded wall macro). Internal so the
+     * Round 3.5 conflict-repair regression tests can pin the classification.
+     */
+    internal fun isWallPipeline(command: GestureCommand): Boolean =
         command.owner in WALL_PIPELINE_OWNERS ||
             command.priority == GesturePriority.WALL_UPGRADE
+
+    /** Test/diagnostic view of the current wall transaction session id (null when none). */
+    fun wallTxnSessionId(): Long? = wallTxnId
+
+    /** True while any wall transaction holds exclusive screen ownership. */
+    fun isOwned(): Boolean = wallTxnId != null
 
     /**
      * Manual stop: cancel every pending command, release exclusivity.
@@ -210,6 +265,22 @@ class GestureAuthority {
      *  @return true if ownership was released, false if none was active. */
     fun endWallTxn(): Boolean {
         if (wallTxnId == null) return false
+        wallTxnId = null
+        exclusiveOwner = null
+        return true
+    }
+
+    /**
+     * Session-scoped release: ends the wall transaction only when it belongs
+     * to [sessionId]. Callers that tap with EXCLUSIVE ownership (recovery
+     * watchdog, wall upgrader) release with their own session id so a
+     * refused or completed gesture never leaves ownership stuck with a
+     * session that will never call this again.
+     *
+     * @return true when the transaction belonged to [sessionId] and was released.
+     */
+    fun endWallTxn(sessionId: Long): Boolean {
+        if (wallTxnId != sessionId) return false
         wallTxnId = null
         exclusiveOwner = null
         return true
@@ -269,7 +340,15 @@ class GestureAuthority {
         // While tapping is off, the ONLY wall-pipeline command allowed to
         // touch the screen is the read-only list scroll. Wall selection,
         // upgrade, confirmation, Gem and Goblin taps are refused here.
-        if (!allowWallTapping && isWallPipeline(command) && !isScanScroll(command)) {
+        //
+        // RECOVERY is exempt (Round 3.5 conflict C3): the watchdog's taps
+        // restore the bot's own loop and are not wall upgrades. They remain
+        // subject to every other preflight check (scan gate, ownership, gate,
+        // screen state, forbidden regions) and release ownership afterwards.
+        if (!allowWallTapping && isWallPipeline(command) &&
+            !isScanScroll(command) &&
+            !isScanNavigation(command) &&
+            command.priority != GesturePriority.RECOVERY) {
             return PreflightResult.Blocked(
                 "allow tapping is off: only the wall-list scan scroll may touch the screen"
             )
@@ -321,8 +400,14 @@ class GestureAuthority {
         }
 
         // 8. Forbidden overlap — never tap a never-press box.
+        // ATTACK_MACRO strokes are exempt: recorded attack taps legitimately
+        // press captions that sit inside forbidden boxes (for example
+        // "End Battle"); replaying the user's own recording is explicit
+        // intent, and the wall pipeline never uses this priority. Every other
+        // priority, including RECOVERY and WALL_UPGRADE, is still checked.
         val target = command.targetBox
-        if (target != null && observation != null) {
+        val overlapExempt = command.priority == GesturePriority.ATTACK_MACRO
+        if (target != null && !overlapExempt && observation != null) {
             val overlap = observation.forbidden.any { it.intersects(target) }
             if (overlap) {
                 return PreflightResult.Blocked("target overlaps a forbidden region")
@@ -431,10 +516,10 @@ class GestureAuthority {
 
         inFlight = command.transactionId
         try {
-            val timeoutMs = when (command.kind) {
+            val timeoutMs = (when (command.kind) {
                 is GestureCommand.Kind.Swipe -> command.kind.durationMs.coerceAtLeast(1L) + 2_000L
                 else -> 2_000L
-            }
+            }) + command.extraTimeoutMs
 
             val deferred = CompletableDeferred<Boolean>()
             val callback = object : AccessibilityService.GestureResultCallback() {
@@ -516,6 +601,13 @@ class GestureAuthority {
 
         /** Reason prefix of the read-only list scroll. */
         const val SCAN_SCROLL_REASON_PREFIX = "scan-scroll"
+
+        /**
+         * Exact reason of the one-shot Build-hammer navigation tap. It is
+         * deliberately NOT prefixed `scan-scroll`: navigation and list
+         * scrolling are different permissions, and neither covers an upgrade.
+         */
+        const val SCAN_NAVIGATION_REASON = "scan-open-build-menu"
 
         /**
          * Owners that belong to the wall pipeline. A command from one of them

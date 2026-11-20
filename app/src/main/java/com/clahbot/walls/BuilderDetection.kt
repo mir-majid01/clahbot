@@ -136,7 +136,7 @@ object BuilderDetection {
             val face = slot.box?.let { faceAt?.invoke(it) }
             return when (face) {
                 BuilderFaceKind.GOBLIN -> goblinSlot(slot, apprentice, bob)
-                BuilderFaceKind.REGULAR -> regularSlot(slot, goblinText, apprentice, bob)
+                BuilderFaceKind.REGULAR -> regularSlot(slot, apprentice, bob)
                 null -> Reading(
                     status = Status.UNCERTAIN,
                     goblinBuilderOffer = goblinText,
@@ -149,27 +149,20 @@ object BuilderDetection {
             }
         }
 
-        // The Goblin Builder is a Gem-paid separate option. Its offer is never
-        // an independently available regular builder, so the regular path stops
-        // — but the offer itself is reported as a flag.
-        if (goblinText && !apprentice && !bob) {
-            return Reading(
-                status = Status.NONE_AVAILABLE,
-                goblinBuilderOffer = true,
-                goblinOfferKnown = true,
-                confidence = 0.90f
-            )
-        }
-
-        // Assistant/BOB signals say nothing reliable about the regular builders.
-        if (apprentice || bob) {
+        // The Goblin Builder is a Gem-paid separate option. An OCR keyword is
+        // NOT evidence that the offer is available (Next Update): the word can
+        // appear in an unrelated banner, a clan note or a leftover line. Only a
+        // goblin FACE classified above the builder slot proves the offer, so a
+        // text-only sighting keeps the answer unknown instead of reporting
+        // "Goblin offer: yes" and never changes the regular-builder count.
+        if (apprentice || bob || goblinText) {
             return Reading(
                 status = Status.UNCERTAIN,
-                goblinBuilderOffer = goblinText,
-                goblinOfferKnown = goblinText,
+                goblinBuilderOffer = false,
+                goblinOfferKnown = false,
                 builderApprenticeHelper = apprentice,
                 bOBDetected = bob,
-                confidence = 0.80f
+                confidence = 0f
             )
         }
 
@@ -251,7 +244,6 @@ object BuilderDetection {
      */
     private fun regularSlot(
         slot: Slot,
-        goblinText: Boolean,
         apprentice: Boolean,
         bob: Boolean
     ): Reading {
@@ -263,10 +255,12 @@ object BuilderDetection {
             freeBuilders = free,
             totalBuilders = total,
             busyBuilders = busy,
-            goblinBuilderOffer = goblinText,
-            // The slot face itself is visible, so the offer question is known:
-            // a regular face means this slot is not the goblin builder.
-            goblinOfferKnown = true,
+            // A regular face proves this slot is a regular builder. It says
+            // nothing about the separately sold Goblin Builder, so the offer
+            // stays UNKNOWN rather than being inferred from a keyword in
+            // [goblinText] ("never infer the offer from OCR text").
+            goblinBuilderOffer = false,
+            goblinOfferKnown = false,
             builderApprenticeHelper = apprentice,
             bOBDetected = bob,
             confidence = if (slot.inBuilderStrip) 0.90f else 0.65f,
@@ -425,6 +419,13 @@ object BuilderDetection {
      */
     private const val MIN_GOBLIN_REGULAR_TOTAL = 2
 
-    private const val BOTTOM_REGION = 0.66f
-    private const val RIGHT_REGION = 0.55f
+    /**
+     * The bottom strip of the frame, as a share of the frame height. Public so
+     * the read-only diagnostic can label a badge with the SAME region test the
+     * detector uses instead of a second, drifting copy of the numbers.
+     */
+    const val BOTTOM_REGION = 0.66f
+
+    /** The right-hand side of the frame, as a share of its width. See [BOTTOM_REGION]. */
+    const val RIGHT_REGION = 0.55f
 }

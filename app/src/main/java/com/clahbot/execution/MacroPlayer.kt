@@ -1,8 +1,8 @@
 package com.clahbot.execution
 
-import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Point
 import android.os.SystemClock
 import com.clahbot.data.AppEventLog
 import com.clahbot.data.BotState
@@ -12,14 +12,15 @@ import com.clahbot.data.models.Macro
 import com.clahbot.data.models.RecordedGesture
 import com.clahbot.results.ResultCaptureGate
 import com.clahbot.service.ClahAccessibilityService
+import com.clahbot.game.GameInput
 import com.clahbot.game.GameState
 import com.clahbot.game.ScreenBox
 import com.clahbot.game.ScreenObservation
 import com.clahbot.gesture.CancelToken
+import com.clahbot.gesture.GestureAuthority
 import com.clahbot.gesture.GestureCommand
 import com.clahbot.gesture.GesturePriority
 import com.clahbot.gesture.GestureResult
-import com.clahbot.gesture.GestureTrace
 import com.clahbot.gesture.ScreenOwnership
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,9 +28,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 
 /**
  * Replays a macro through the accessibility service.
@@ -50,6 +48,14 @@ class MacroPlayer(
      * capturing a fresh frame via ClahAccessibilityService.captureGameFrame().
      * Set to null (default) for normal operation. */
     internal var testScreenObservation: com.clahbot.game.ScreenObservation? = null,
+    /**
+     * Test hook (Round 3.5 conflict C7): a pre-built frame + observation pair
+     * returned by [freshObservedFrame] instead of capturing a real frame.
+     * Lets the wall-macro regression tests prove the display→frame coordinate
+     * mapping without a bound accessibility service. Takes precedence over
+     * [testScreenObservation]; null by default.
+     */
+    internal var testObservedFrame: Pair<ClahAccessibilityService.GameFrame?, com.clahbot.game.ScreenObservation>? = null,
     /** Shared gesture authority used for wall-macro dispatch (ownership + preflight). */
     private val gestureAuthority: com.clahbot.gesture.GestureAuthority? = null
 ) {
@@ -385,6 +391,22 @@ class MacroPlayer(
         return !stopped
     }
 
+    /**
+     * Dispatches one recorded gesture.
+     *
+     * Wall macros are validated against a fresh frame + observation and then
+     * dispatched through the shared GestureAuthority (WALL_UPGRADE priority,
+     * exclusive ownership, forbidden check in frame space — C7).
+     *
+     * Attack macros are dispatched through the shared GestureAuthority with
+     * the ATTACK_MACRO priority (C4): the ScanGate refusal and the
+     * Clash-screen check still apply, the wall-tapping switch and the
+     * forbidden-region check do not.
+     *
+     * [service] is retained for API compatibility with tests; direct
+     * accessibility dispatch no longer happens here — every stroke goes
+     * through GestureAuthority.
+     */
     internal suspend fun dispatch(
         service: ClahAccessibilityService?,
         gesture: RecordedGesture,
@@ -403,10 +425,14 @@ class MacroPlayer(
         if (isWallMacro) {
             // Start exclusive ownership for this wall transaction. Reject if
             // another transaction already owns the screen.
-            if (gestureAuthority?.startWallTxn(sessionId) != true) return false
+            val authority = gestureAuthority ?: GestureAuthority.shared()
+            if (!authority.startWallTxn(sessionId)) return false
 
-            // Obtain a fresh observation before every wall-macro gesture.
-            val observation = freshScreenObservation() ?: return false
+            // Obtain a fresh frame + observation before every wall-macro
+            // gesture: the validation and the dispatched gesture must be built
+            // from the SAME capture, or they describe different screens.
+            val observed = freshObservedFrame() ?: return false
+            val (frame, observation) = observed
 
             // Reject POPUP / UNKNOWN / inappropriate screen states.
             if (observation.state == GameState.POPUP ||
@@ -414,11 +440,37 @@ class MacroPlayer(
                 return false
             }
 
-            // Check the gesture against fresh forbidden regions.
-            // A valid empty list is accepted only when inspection succeeded
-            // (observation != null). Never fall back to cached forbidden boxes.
-            val targetBox = targetBox(paths.first())
-            if (observation.forbidden.any { it.intersects(targetBox) }) {
+            // Round 3.5 conflict C7 — the recorded path is in screen pixels
+            // (MacroTimeline denormalises with the display size) while the
+            // observation's forbidden boxes are in captured-frame pixels.
+            // Map through GameInput.fromScreen (the inverse of toScreen)
+            // instead of re-scaling by screen size, so on windowed captures
+            // (API 34+) the compared boxes live in the same space. Without a
+            // frame (test observation) the spaces coincide: identity mapping.
+            val path = paths.first()
+            val mapped = path.points.map { point ->
+                if (frame != null) {
+                    GameInput.fromScreen(point.x.toInt(), point.y.toInt(), frame)
+                } else {
+                    Point(point.x.toInt(), point.y.toInt())
+                }
+            }
+            val frameStart = mapped.first()
+            val frameEnd = mapped.last()
+            // Compare components: android.graphics.Point.equals is not
+            // mocked in plain JVM tests.
+            val samePoint = frameStart.x == frameEnd.x && frameStart.y == frameEnd.y
+            val validationBox = if (samePoint) {
+                ScreenBox(frameStart.x, frameStart.y, frameStart.x, frameStart.y)
+            } else {
+                ScreenBox(
+                    left = minOf(frameStart.x, frameEnd.x),
+                    top = minOf(frameStart.y, frameEnd.y),
+                    right = maxOf(frameStart.x, frameEnd.x),
+                    bottom = maxOf(frameStart.y, frameEnd.y)
+                )
+            }
+            if (observation.forbidden.any { it.intersects(validationBox) }) {
                 AppEventLog.log(
                     "wall macro: skipped forbidden gesture at ${gesture.timestampMs}ms " +
                         "type=${gesture.gestureType}"
@@ -427,11 +479,29 @@ class MacroPlayer(
             }
 
             // Route wall-macro dispatch through the shared GestureAuthority so
-            // ownership and preflight (frame hash, forbidden overlap) are enforced.
-            gestureAuthority ?: return false
+            // ownership and preflight (frame hash, forbidden overlap) are
+            // enforced. The dispatched coordinates stay in screen space (the
+            // system executes display pixels); only the validation above used
+            // frame pixels. Swipes replay as swipes (C7) — previously every
+            // wall-macro gesture was built as a tap.
+            val isSwipe = gesture.gestureType == "swipe" &&
+                (frameStart.x != frameEnd.x || frameStart.y != frameEnd.y)
             transactionId++
             val command = GestureCommand(
-                kind = GestureCommand.Kind.Tap(targetBox),
+                kind = if (isSwipe) {
+                    GestureCommand.Kind.Swipe(
+                        path.points.first().x.toInt(), path.points.first().y.toInt(),
+                        path.points.last().x.toInt(), path.points.last().y.toInt(),
+                        path.durationMs.coerceAtLeast(1L)
+                    )
+                } else {
+                    GestureCommand.Kind.Tap(
+                        ScreenBox(
+                            path.points.first().x.toInt(), path.points.first().y.toInt(),
+                            path.points.first().x.toInt(), path.points.first().y.toInt()
+                        )
+                    )
+                },
                 sessionId = sessionId,
                 transactionId = transactionId,
                 frameHash = observation.hash,
@@ -441,15 +511,19 @@ class MacroPlayer(
                 screenOwnership = ScreenOwnership.EXCLUSIVE,
                 cancelToken = CancelToken(),
                 owner = "MacroPlayer",
-                reason = "wall-macro-tap"
+                reason = if (isSwipe) "wall-macro-swipe" else "wall-macro-tap"
             )
-            val result = gestureAuthority.enqueueAndAwait(command, observation)
+            val result = authority.enqueueAndAwait(command, observation)
             return result == GestureResult.Completed
         }
 
-        // Non-wall (attack) macros: preserve the existing direct dispatch path.
-        // A wall-list scan owns the screen while it scrolls the list; a
-        // competing macro stroke would move rows between capture and reading.
+        // Non-wall (attack) macros route through the shared GestureAuthority
+        // with the ATTACK_MACRO priority (Round 3.5 conflict C4). Preflight
+        // still applies the ScanGate refusal (step 5.5, fast-path above) and
+        // the Clash-screen check (step 7, via the fresh observation below),
+        // but is exempt from the wall-tapping switch and the forbidden-region
+        // check: recorded attack taps legitimately press captions that sit
+        // inside forbidden boxes (for example "End Battle").
         if (com.clahbot.gesture.ScanGate.isActive()) {
             AppEventLog.log("macro gesture blocked: wall-list scan owns the screen")
             return false
@@ -476,72 +550,73 @@ class MacroPlayer(
             }
         }
 
-        // A cancelled or never-answered dispatch must not stall the loop forever.
-        val dispatchStartedAt = System.currentTimeMillis()
-        val result = withTimeoutOrNull(totalDuration + DISPATCH_TIMEOUT_SLACK_MS) {
-            suspendCancellableCoroutine<Boolean> { continuation ->
-                val callback = object : AccessibilityService.GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(false)
-                    }
-                }
-                val accepted = service?.dispatchGesture(description, callback, null) ?: false
-                if (!accepted && continuation.isActive) continuation.resume(false)
-            }
+        // Fresh observation for the Clash-screen check. When capture or OCR
+        // cannot produce one the stroke still replays — a failed inspection
+        // must not break the attack loop — but step 7 is skipped; the GESTURE
+        // trace records that it dispatched without an observation.
+        val observation = freshObservedFrame()?.second
+        if (observation == null) {
+            AppEventLog.log(
+                "attack macro dispatched without a fresh observation " +
+                    "(screen capture or inspection failed)"
+            )
         }
-        val delivered = result ?: false
-        // This macro stroke bypasses GestureAuthority, so it logs its own
-        // GESTURE line with the same fields the authority path uses.
-        GestureTrace.logDirect(
-            component = "MacroPlayer",
+        val strokeStart = paths.first().points.first()
+        val strokeEnd = paths.first().points.last()
+        val command = GestureCommand(
+            kind = GestureCommand.Kind.Tap(
+                ScreenBox(
+                    strokeStart.x.toInt(), strokeStart.y.toInt(),
+                    strokeEnd.x.toInt(), strokeEnd.y.toInt()
+                )
+            ),
+            sessionId = sessionId,
+            transactionId = ++transactionId,
+            // Attack macros carry no frame evidence: they replay a user
+            // recording, not a decision made from the current screenshot.
+            frameHash = "",
+            captureTimestampMillis = 0L,
+            expiresAtMillis = System.currentTimeMillis() + totalDuration +
+                DISPATCH_TIMEOUT_SLACK_MS,
+            priority = GesturePriority.ATTACK_MACRO,
+            screenOwnership = ScreenOwnership.SHARED,
+            cancelToken = CancelToken(),
+            customDescription = description,
+            owner = "MacroPlayer",
             reason = "macro-playback",
-            type = gesture.gestureType,
-            coords = run {
-                val first = paths.first().points
-                val start = first.first()
-                val end = first.last()
-                "(${start.x.toInt()},${start.y.toInt()})->(${end.x.toInt()},${end.y.toInt()})" +
-                    " paths=${paths.size}"
-            },
-            result = if (delivered) "completed" else "failed:not-delivered",
-            elapsedMs = System.currentTimeMillis() - dispatchStartedAt
+            extraTimeoutMs = totalDuration
         )
-        return delivered
+        val result = (gestureAuthority ?: GestureAuthority.shared())
+            .enqueueAndAwait(command, observation)
+        return result == GestureResult.Completed
     }
 
     /**
-     * Captures a fresh screen observation (OCR + inspect) for wall-macro validation.
-     * Returns null when capture, OCR, or inspection fails — never falls back to
-     * cached/stale forbidden regions. Uses [testScreenObservation] when set (tests).
+     * Captures a fresh frame AND its screen observation in one pass, for
+     * wall-macro and attack-macro validation. Returning the frame with the
+     * observation guarantees the validation and the dispatched gesture are
+     * built from the same capture (Round 3.5 conflict C7) — previously the
+     * two came from different sources and could disagree about the screen.
+     * Returns null when capture, OCR, or inspection fails — never falls back
+     * to cached/stale forbidden regions. Uses [testScreenObservation] when
+     * set (tests): no frame is captured, so coordinate mapping degrades to
+     * identity.
      */
-    private suspend fun freshScreenObservation(): ScreenObservation? {
+    private suspend fun freshObservedFrame(): Pair<ClahAccessibilityService.GameFrame?, ScreenObservation>? {
         return try {
-            testScreenObservation ?: run {
+            testObservedFrame
+                ?: testScreenObservation?.let { null to it } ?: run {
                 val frame = ClahAccessibilityService.captureGameFrame() ?: return@run null
                 val page = runCatching { resultsReader?.page(frame.bitmap) }.getOrNull()
-                page?.let { pg ->
-                    runCatching { gameEngine?.inspect(frame.bitmap, pg, null) }.getOrNull()
-                }
+                    ?: return@run null
+                val observation = runCatching {
+                    gameEngine?.inspect(frame.bitmap, page, null)
+                }.getOrNull() ?: return@run null
+                frame to observation
             }
         } catch (_: Exception) {
             null
         }
-    }
-
-    /** Builds the screen box covered by the first playback path. */
-    private fun targetBox(path: MacroTimeline.PlaybackPath): ScreenBox {
-        val first = path.points.first()
-        val last = path.points.last()
-        return ScreenBox(
-            left = (first.x * screenWidth).toInt(),
-            top = (first.y * screenHeight).toInt(),
-            right = (last.x * screenWidth).toInt(),
-            bottom = (last.y * screenHeight).toInt()
-        )
     }
 
     private fun buildPath(points: List<GesturePoint>, type: String): Path {

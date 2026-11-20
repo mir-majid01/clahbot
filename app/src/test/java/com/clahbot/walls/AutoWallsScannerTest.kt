@@ -19,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -100,6 +101,8 @@ class AutoWallsScannerTest {
         var scrollResult = true
         val scrollBackCalls = mutableListOf<Int>()
         val scrollUpCalls = mutableListOf<Int>()
+        /** The measured panel the scanner passed to every scroll, in order. */
+        val panelsSeen = mutableListOf<WallListTraversal.WallListPanel?>()
         val firstObserved = CompletableDeferred<Unit>()
         val afterScroll = CompletableDeferred<Unit>()
         /** When true, wait() suspends until the caller cancels the scan. */
@@ -141,8 +144,21 @@ class AutoWallsScannerTest {
 
         override suspend fun tap(box: com.clahbot.game.ScreenBox): Boolean = false
 
-        override suspend fun scroll(): Boolean {
+        /** Whether the one Run-now navigation tap succeeds. */
+        var buildTapResult = true
+        /** The boxes Run now navigated with, in order. */
+        val buildTapBoxes = mutableListOf<com.clahbot.game.ScreenBox>()
+
+        override suspend fun tapBuildButton(box: com.clahbot.game.ScreenBox): Boolean {
+            buildTapBoxes += box
+            gateStateDuringCalls += ScanGate.isActive()
+            scanOwnerIds += scanOwnerId
+            return buildTapResult
+        }
+
+        override suspend fun scroll(panel: WallListTraversal.WallListPanel?): Boolean {
             scrolls++
+            panelsSeen += panel
             lastObservedFrame = queue.lastOrNull()
                 ?: if (keepLastFrame) lastObservedFrame else null
             gateStateDuringCalls += ScanGate.isActive()
@@ -151,13 +167,13 @@ class AutoWallsScannerTest {
             return scrollResult
         }
 
-        override suspend fun scrollBack(steps: Int): Int {
+        override suspend fun scrollBack(steps: Int, panel: WallListTraversal.WallListPanel?): Int {
             scrollBackCalls += steps
             scanOwnerIds += scanOwnerId
             return steps
         }
 
-        override suspend fun scrollUp(): Boolean {
+        override suspend fun scrollUp(panel: WallListTraversal.WallListPanel?): Boolean {
             scrollUpCalls += 1
             scanOwnerIds += scanOwnerId
             return true
@@ -172,11 +188,20 @@ class AutoWallsScannerTest {
         override fun endWallTxn() = Unit
     }
 
-    private fun scanner(device: WallDevice, logs: MutableList<String>) = AutoWallsScanner(
+    private fun scanner(
+        device: WallDevice,
+        logs: MutableList<String>,
+        startedAtMillis: Long = 0L,
+        clock: () -> Long = System::currentTimeMillis,
+        onPhase: (RunNowPhase, String) -> Unit = { _, _ -> },
+    ) = AutoWallsScanner(
         repository = repository(),
         device = device,
+        now = clock,
         foreground = { "com.supercell.clashofclans" },
-        log = { logs += it }
+        log = { logs += it },
+        startedAtMillis = startedAtMillis,
+        onPhase = onPhase
     )
 
     // ---- tests -------------------------------------------------------------
@@ -195,7 +220,9 @@ class AutoWallsScannerTest {
         val report = runBlocking { scanner(device, logs).scan() }
 
         assertEquals(3, device.scrolls)
-        assertEquals(4, report.viewports)
+        // Two POSITIONS: the wall-free top and the scrolled viewport. The two
+        // final swipes clamped at the same position and add no viewport.
+        assertEquals(2, report.viewports)
         assertTrue("the real bottom must be reached", report.bottomReached)
         assertTrue(report.candidates.isEmpty())
         assertNotNull(report.scanNote)
@@ -226,9 +253,13 @@ class AutoWallsScannerTest {
     }
 
     /** A frame where the list header failed to read (the 10:52:55 failure). */
-    private fun frameWithoutHeader(lines: List<OcrLine>, face: BuilderFaceKind? = null): WallFrame {
+    private fun frameWithoutHeader(
+        lines: List<OcrLine>,
+        state: GameState = GameState.UPGRADE_PANEL,
+        face: BuilderFaceKind? = null
+    ): WallFrame {
         val observation = ScreenObservation(
-            state = GameState.UPGRADE_PANEL,
+            state = state,
             confidence = 0.9f,
             frameWidth = 1080,
             frameHeight = 2400
@@ -320,8 +351,10 @@ class AutoWallsScannerTest {
             // The duplicate did NOT end the scan: it scrolled on past it
             // (two swipes) instead of declaring the bottom at viewport 2. The
             // queue then ran out and the loop ended with a capture note.
+            // Losing the price is not positional movement, so the second frame
+            // does not add a distinct viewport.
             assertEquals(2, device.scrolls)
-            assertEquals(2, report.viewports)
+            assertEquals(1, report.viewports)
             assertFalse(report.bottomReached)
             assertEquals(1, report.candidates.size)
             assertEquals(317, report.candidates.single().count)
@@ -342,7 +375,9 @@ class AutoWallsScannerTest {
         val report = runBlocking { scanner(device, logs).scan() }
 
         assertEquals(2, device.scrolls)
-        assertEquals(3, report.viewports)
+        // The list never moved, so there is exactly one viewport POSITION; the
+        // two swipes are attempts, not positions.
+        assertEquals(1, report.viewports)
         assertTrue(report.bottomReached)
         assertEquals(1, report.candidates.size)
         assertEquals(listOf(2), device.scrollBackCalls)
@@ -351,9 +386,16 @@ class AutoWallsScannerTest {
 
     @Test
     fun `an unreadable duplicate followed by two unmoved lists still ends honestly`() {
-        // A (price read) -> B (same row, price unreadable, list moved) ->
-        // C (identical to B) -> D (identical again): the bottom is confirmed
-        // only after the second unmoved scroll.
+        // A (price read) -> B (same row, price unreadable) -> B -> B.
+        //
+        // Round 3.5 Stage D: the first scroll did NOT move the list either —
+        // only one price field became unreadable between A and B, and the
+        // positional anchors stay at the same place. That frame therefore
+        // counts as the first unchanged scroll instead of a movement, so the
+        // bottom is confirmed after the second unchanged scroll (B -> B) and
+        // the scan ends one viewport earlier than it used to. The rule is
+        // unchanged: two consecutive scrolls that provably left the list in
+        // place, and never fewer.
         val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
         val frameB = frame(wallRow(17, 317, null, 300), currencyTop = 300)
         val device = FakeDevice(frameA, frameB, frameB, frameB)
@@ -361,10 +403,11 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals(3, device.scrolls)
-        assertEquals(4, report.viewports)
+        assertEquals(2, device.scrolls)
+        // Neither swipe produced a new position: A and B are the same place.
+        assertEquals(1, report.viewports)
         assertTrue(report.bottomReached)
-        assertEquals(listOf(3), device.scrollBackCalls)
+        assertEquals(listOf(2), device.scrollBackCalls)
     }
 
     @Test
@@ -382,11 +425,145 @@ class AutoWallsScannerTest {
         val report = runBlocking { scanner(device, logs).scan() }
 
         assertEquals(5, device.scrolls)
-        assertEquals(6, report.viewports)
+        // Four distinct positions (A, B, C, D); the two clamped swipes at D
+        // are attempts, not new positions.
+        assertEquals(4, report.viewports)
         assertTrue(report.bottomReached)
         assertEquals(1, report.candidates.size)
         assertEquals(listOf(5), device.scrollBackCalls)
         assertTrue(logs.any { it.contains("viewport=3 empty") })
+    }
+
+    /**
+     * Attaches a coarse pixel profile to a frame. The scanner compares these
+     * bands only as corroboration; the positional anchors always govern.
+     */
+    private fun withPixels(frame: WallFrame, band: Int): WallFrame {
+        frame.visualProfile = { WallListTraversal.WallVisualProfile(List(24) { band }) }
+        return frame
+    }
+
+    @Test
+    fun `noisy pixels at the true bottom cannot restart the swipe loop`() {
+        // Device recording 857735: at the real bottom the rows stayed put while
+        // a single changed pixel band (an animation, the loot cart) made the
+        // visual signal report movement. The old rule OR-ed the two signals, so
+        // every noisy frame reset unchangedScrolls and the scan swiped to its
+        // 20-attempt cap. Anchors now govern: rows that did not move are the
+        // bottom even when the pixels flicker.
+        val top = withPixels(frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300), 10)
+        val bottom = withPixels(frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300), 30)
+        val noiseA = withPixels(frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300), 60)
+        val noiseB = withPixels(frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300), 90)
+        val device = FakeDevice(top, bottom, noiseA, noiseB)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        // One scroll moves the list, two noisy-but-static scrolls confirm the
+        // bottom. The old rule would have needed the full attempt cap.
+        assertEquals(3, device.scrolls)
+        assertTrue("the real bottom must still be confirmed", report.bottomReached)
+        assertTrue(
+            "the pixel disagreement must be named, not obeyed: $logs",
+            logs.any { it.contains("visual disagreed") && it.contains("anchors govern") }
+        )
+        assertTrue(
+            "the bottom must latch with the machinery reason: $logs",
+            logs.any { it.contains("BOTTOM_CONFIRMED") }
+        )
+        val restore = logs.single { it.contains("scan restore") }
+        assertTrue(
+            "the stop reason must be recorded: $restore",
+            restore.contains("stopReason=bottom-confirmed")
+        )
+        assertTrue(
+            "no gesture may be sent after the bottom is proven: $restore",
+            restore.contains("gesturesAfterBottom=0")
+        )
+        assertTrue(
+            "the loop must leave before the suppressed-swipe guard: $logs",
+            logs.none { it.contains("BUG scroll suppressed") }
+        )
+        assertEquals(listOf(3), device.scrollBackCalls)
+    }
+
+    @Test
+    fun `three consecutive unreadable captures stop the scan honestly`() {
+        // The header stays readable, so the menu guard does not fire, but each
+        // capture produces no anchors at all. NO_EVIDENCE may never count as
+        // movement or as the bottom, and it must not reset the no-movement
+        // counter either. A hard unreadable cap stops the scan instead of
+        // burning the 20-swipe budget on captures that can never prove
+        // anything.
+        val readable = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val unreadable = frame(emptyList())
+        val device = FakeDevice(readable, unreadable)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(
+            "the scan must stop at the unreadable cap of 3, not the swipe cap",
+            3,
+            device.scrolls
+        )
+        assertFalse("an all-unreadable traversal is not complete", report.bottomReached)
+        assertTrue(
+            "the stop must say the bottom was not proven: ${report.scanNote}",
+            report.scanNote!!.contains("without proving the bottom")
+        )
+        assertTrue(
+            "every unreadable capture must advance the streak: $logs",
+            logs.count { it.contains("produced no usable evidence") } >= 3
+        )
+        val restore = logs.single { it.contains("scan restore") }
+        assertTrue(
+            "the machinery reason must survive into the restore log: $restore",
+            restore.contains("stopReason=unreadable-cap")
+        )
+        assertTrue(
+            "the bottom latch never fired, so no swipe was suppressed: $restore",
+            restore.contains("gesturesAfterBottom=0")
+        )
+    }
+
+    @Test
+    fun `an incomplete traversal never emits a complete phase`() {
+        // Near-bottom honesty: the list moves once, then the remaining captures
+        // prove nothing. The scan stops at the unreadable cap with the bottom
+        // unproven, and the Run-now phase stream must say ABORTED instead of
+        // COMPLETE so the panel never reports a partial traversal as done.
+        val top = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val shifted = frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300)
+        val device = FakeDevice(top, shifted, frame(emptyList()))
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.scan()
+        }
+
+        assertFalse("an unreadable ending is not a completed scan", report.bottomReached)
+        assertTrue(
+            "the rows actually read must still be reported: ${report.candidates}",
+            report.candidates.isNotEmpty()
+        )
+        assertEquals(
+            "the last emitted phase must not be COMPLETE",
+            RunNowPhase.ABORTED,
+            phases.last()
+        )
+        assertTrue(
+            "no COMPLETE phase may be emitted for a partial traversal: $phases",
+            RunNowPhase.COMPLETE !in phases
+        )
+        assertEquals(2, report.viewports)
+        assertEquals(4, device.scrolls)
+        assertEquals(listOf(4), device.scrollBackCalls)
     }
 
     @Test
@@ -489,6 +666,104 @@ class AutoWallsScannerTest {
         )
     }
 
+    // ---- Round 3.4 Stage A: abort classification ---------------------------
+
+    @Test
+    fun `a header miss after a scroll that did not move the list is a stop not an abort`() {
+        // Round 3.3 recording: the first viewport held no wall row, the list
+        // was already at its bottom (the scroll did not move it) and the next
+        // header read missed. The old note called this "the header
+        // disappeared" although nothing was ever traversed; it must now be an
+        // OCR-miss safety stop.
+        val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        val afterScroll = frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        val device = FakeDevice(top, afterScroll)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(1, device.scrolls)
+        // No movement demonstrated: one position, not two captures.
+        assertEquals(1, report.viewports)
+        assertFalse(report.bottomReached)
+        assertNotNull(report.scanNote)
+        assertTrue(
+            "the note must say no traversal was demonstrated: " + report.scanNote,
+            report.scanNote!!.contains("no list traversal demonstrated")
+        )
+        assertTrue(
+            "a scroll that never moved the list is not a screen change: " + report.scanNote,
+            !report.scanNote!!.contains("header disappeared")
+        )
+        assertTrue(
+            "the phase transition to unreadable must be logged: " + logs,
+            logs.any { it.contains("phase BUILDINGS_HEROES_MENU -> WALL_LIST_UNREADABLE") }
+        )
+        assertEquals(listOf(1), device.scrollBackCalls)
+    }
+
+    @Test
+    fun `a genuine screen transition mid-scan names the phase in its note`() {
+        // A real navigation: the state changes from the panel to a popup and
+        // the header is gone. The note must keep "screen changed mid-scan" and
+        // name the TRANSITIONING phase, not an unreadable list.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frameWithoutHeader(
+            listOf(line("Goblin Builder Offer", 200, 300, 600, 340)),
+            state = GameState.POPUP
+        )
+        val device = FakeDevice(frameA, frameB)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(1, device.scrolls)
+        assertEquals(2, report.viewports)
+        assertNotNull(report.scanNote)
+        assertTrue(
+            "a real navigation is a screen change: " + report.scanNote,
+            report.scanNote!!.contains("screen changed mid-scan")
+        )
+        assertTrue(
+            "the note must name the TRANSITIONING phase: " + report.scanNote,
+            report.scanNote!!.contains("TRANSITIONING")
+        )
+        assertTrue(
+            "the phase transition to TRANSITIONING must be logged: " + logs,
+            logs.any { it.contains("phase WALL_LIST_VISIBLE -> TRANSITIONING") }
+        )
+        assertEquals(listOf(1), device.scrollBackCalls)
+    }
+
+    @Test
+    fun `the header disappearing after a proven traversal keeps the safety abort wording`() {
+        // The list provably moved (two different viewports) and THEN the
+        // header read failed: a genuine safety abort, wording unchanged.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300)
+        val frameC = frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        val device = FakeDevice(frameA, frameB, frameC)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(2, device.scrolls)
+        assertEquals(3, report.viewports)
+        assertNotNull(report.scanNote)
+        assertTrue(
+            "a traversal that demonstrated movement must still abort: " + report.scanNote,
+            report.scanNote!!.contains("safety abort: header disappeared")
+        )
+        assertFalse(
+            "a moved list must not be called a no-traversal stop: " + report.scanNote,
+            report.scanNote!!.contains("no list traversal demonstrated")
+        )
+        assertFalse(
+            "no state change happened, so no transition note: " + report.scanNote,
+            report.scanNote!!.contains("screen changed mid-scan")
+        )
+    }
+
     @Test
     fun `the restore is not corrected when the signature already matches`() {
         val top = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
@@ -507,5 +782,683 @@ class AutoWallsScannerTest {
             "no corrective swipe may be sent when the signature matches: " + logs,
             device.scrollUpCalls.isEmpty()
         )
+    }
+
+    // ---- Round 3.5 conflict C1: the scan gate is fail-closed ----------------
+
+    @Test
+    fun `C1 a scan that cannot acquire the gate refuses without touching the device`() {
+        // A second scan must never observe or scroll the list while a first
+        // one holds the gate: previously the failure was only logged and the
+        // scan ran un-gated, letting two scans scroll concurrently.
+        val device = FakeDevice(frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300))
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking {
+            assertTrue(ScanGate.begin(9_999L))
+            try {
+                scanner(device, logs).scan()
+            } finally {
+                ScanGate.end(9_999L)
+            }
+        }
+
+        assertFalse(report.captured)
+        assertTrue(
+            "the report must name the unavailable gate: " + report.reason,
+            report.reason!!.contains("scan gate unavailable")
+        )
+        assertTrue("no wall row may be reported", report.candidates.isEmpty())
+        assertTrue(
+            "the device must never be observed or scrolled: observed=" +
+                device.gateStateDuringCalls + " scrolls=" + device.scrolls,
+            device.gateStateDuringCalls.isEmpty() && device.scrolls == 0
+        )
+        assertTrue(
+            "the refusal must be logged: " + logs,
+            logs.any { it.contains("scan gate unavailable: another scan holds the screen") }
+        )
+        // The refusal is persisted so a later reader sees why nothing ran.
+        val stored = repository().loadScan()
+        assertEquals(
+            "the stored report must carry the refusal",
+            "scan gate unavailable: another scan holds the screen",
+            stored?.reason
+        )
+        assertTrue(
+            "the stored refusal must carry the scan id (C8): " + stored?.scanId,
+            stored!!.scanId > 0L
+        )
+    }
+
+    @Test
+    fun `C8 a completed scan persists its scan id with the report`() {
+        val device = FakeDevice(frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300))
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "the returned report must carry the scan id that owned the gate: " + report.scanId,
+            report.scanId > 0L
+        )
+        val stored = repository().loadScan()
+        assertEquals(
+            "the stored report must carry the same scan id",
+            report.scanId,
+            stored!!.scanId
+        )
+    }
+
+    // ---- Round 3.5 Stage D: movement, bottom and panel geometry -------------
+
+    /** One frame with an explicit engine classification and confidence. */
+    private fun frameWithState(
+        lines: List<OcrLine>,
+        state: GameState,
+        confidence: Float,
+    ): WallFrame {
+        val observation = ScreenObservation(
+            state = state,
+            confidence = confidence,
+            frameWidth = 1080,
+            frameHeight = 2400
+        )
+        val wallFrame = WallFrame(observation, listOf(header) + lines, 1080, 2400) { null }
+        wallFrame.builderFaceAt = { null }
+        return wallFrame
+    }
+
+    /** A village frame: no panel, an explicit HOME classification. */
+    private fun homeFrame(
+        lines: List<OcrLine> = emptyList(),
+        confidence: Float = 0.9f
+    ): WallFrame {
+        val observation = ScreenObservation(
+            state = GameState.HOME,
+            confidence = confidence,
+            frameWidth = 1080,
+            frameHeight = 2400
+        )
+        val wallFrame = WallFrame(observation, lines, 1080, 2400) { null }
+        wallFrame.builderFaceAt = { null }
+        return wallFrame
+    }
+
+    /** A frame with a custom classification and no panel header. */
+    private fun bareStateFrame(
+        state: GameState,
+        confidence: Float,
+        lines: List<OcrLine> = emptyList()
+    ): WallFrame {
+        val observation = ScreenObservation(
+            state = state,
+            confidence = confidence,
+            frameWidth = 1080,
+            frameHeight = 2400
+        )
+        val wallFrame = WallFrame(observation, lines, 1080, 2400) { null }
+        wallFrame.builderFaceAt = { null }
+        return wallFrame
+    }
+
+    @Test
+    fun `the measured panel is passed to the scroll seam`() {
+        // The swipe must travel inside the panel the capture actually shows,
+        // not at a fixed fraction of the screen that was never measured.
+        val device = FakeDevice(
+            frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300),
+            frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300)
+        )
+        val logs = mutableListOf<String>()
+
+        runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "the scroll seam must be told the panel: " + device.panelsSeen,
+            device.panelsSeen.isNotEmpty()
+        )
+        assertTrue(
+            "every scroll must carry a measured panel: " + device.panelsSeen,
+            device.panelsSeen.all { it != null }
+        )
+        val panel = device.panelsSeen.first()!!
+        assertEquals("the panel starts below the header box", 140, panel.listTop)
+        assertTrue("the panel must stay above the builder strip", panel.listBottom < 2400)
+        assertTrue("the panel must cover the list rows", panel.listTop < 300)
+        assertTrue(
+            "the measured panel must be logged: " + logs,
+            logs.any { it.contains("panel x=") }
+        )
+    }
+
+    @Test
+    fun `a capture that proves nothing is neither movement nor the bottom`() {
+        // Header only, no rows: the capture produced no anchors and no visual
+        // profile. The old rule compared text signatures, so a blank capture
+        // after a scroll was counted as "did not move" — and two of them as a
+        // proven bottom, with the report claiming the village holds no walls.
+        val readable = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val unreadable = frame(emptyList())
+        val device = FakeDevice(readable, unreadable)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertFalse(
+            "an unreadable viewport must never prove the bottom: " + report.scanNote,
+            report.bottomReached
+        )
+        // The captures added no new POSITION (the header stayed readable, so
+        // the loop kept trying) and the attempt cap stopped it honestly.
+        assertEquals(1, report.viewports)
+        assertTrue(
+            "the attempt cap must stop the scan: " + report.scanNote,
+            report.scanNote!!.contains("without proving the bottom")
+        )
+        assertTrue(
+            "an unproven empty scan must not claim the bottom: " + report.scanNote,
+            !report.scanNote!!.contains("scrolled to its bottom")
+        )
+        assertTrue(
+            "the no-evidence viewports must be logged: " + logs,
+            logs.any { it.contains("produced no usable evidence") }
+        )
+    }
+
+    @Test
+    fun `a confident screen change aborts the traversal`() {
+        // A real navigation: the engine is confident about a different screen.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frameWithState(
+            listOf(line("Wall x 317", 200, 240, 600, 280)),
+            GameState.POPUP,
+            0.9f
+        )
+        val device = FakeDevice(frameA, frameB)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(1, device.scrolls)
+        assertTrue(
+            "a confident screen change must stop the scan: " + report.scanNote,
+            report.scanNote!!.contains("screen changed mid-scan")
+        )
+        assertTrue(
+            "the state change must be logged with its confidence: " + logs,
+            logs.any { it.contains("screen state changed viewport=2 UPGRADE_PANEL -> POPUP") }
+        )
+    }
+
+    @Test
+    fun `an unreadable classification of a valid panel does not abort the traversal`() {
+        // Round 3.5 Stage D root cause: GameScreenEngine answers UNKNOWN at 0.1
+        // for many valid Buildings & Heroes frames (a header OCR variant such as
+        // "Buildigs HeROes", or a viewport that shows only wall rows). The scan
+        // used to abort those frames with "screen changed mid-scan" after it had
+        // already scrolled — which is why it never reached the wall rows or the
+        // bottom.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frameWithState(
+            listOf(line("Wall x 317", 200, 300, 600, 340)),
+            GameState.UNKNOWN,
+            0.1f
+        )
+        val device = FakeDevice(frameA, frameB, frameB)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "the traversal must scroll past a flaky classification: scrolls=" + device.scrolls,
+            device.scrolls > 1
+        )
+    }
+
+    @Test
+    fun `a list that never moves cannot claim a wall-less bottom`() {
+        // A readable list with no wall rows that provably never moves: every
+        // scroll was dispatched and every capture agrees. The honest verdict is
+        // "the bottom is unverified", not "this village has no walls".
+        val same = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        val device = FakeDevice(same, same, same)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(report.bottomReached)
+        assertTrue(report.candidates.isEmpty())
+        assertTrue(
+            "the note must refuse to claim an empty list: " + report.scanNote,
+            report.scanNote!!.contains("never moved")
+        )
+        assertTrue(
+            "the note must point at the swipe: " + report.scanNote,
+            report.scanNote!!.contains("scroll swipe reaches the list panel")
+        )
+    }
+
+    // ---- Round 3.5 Next Update: Run now ------------------------------------
+
+    @Test
+    fun `run now taps Build once, waits for the panel and scans it`() {
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(homeFrame(), menu, menu, menu)
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertEquals("exactly one navigation tap", 1, device.buildTapBoxes.size)
+        assertTrue(
+            "the tap must land in the bottom-right Build band",
+            device.buildTapBoxes.single().centerX > 540 &&
+                device.buildTapBoxes.single().centerY > 1200
+        )
+        assertEquals(
+            listOf(
+                RunNowPhase.HOME,
+                RunNowPhase.OPENING_BUILD_MENU,
+                RunNowPhase.BUILD_MENU_STABLE,
+                RunNowPhase.SCANNING_LIST,
+                RunNowPhase.VERIFYING_BOTTOM,
+                RunNowPhase.ANALYSING_WALL_ROWS,
+                RunNowPhase.COMPLETE
+            ),
+            phases
+        )
+        assertTrue(report.bottomReached)
+        assertEquals(1, report.candidates.size)
+        assertEquals(listOf(2), device.scrollBackCalls)
+        // The tap itself was scanned under the same exclusive gate.
+        assertTrue(device.gateStateDuringCalls.all { it })
+    }
+
+    @Test
+    fun `run now records its timing landmarks against the button press`() {
+        // The panel acknowledgement is synchronous in the service, but the scan
+        // must also prove from the log that the lock, the navigation gesture
+        // and the menu-ready wait really happened. Every line carries the
+        // offset from the click so a slow phase can be found without guesswork.
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(homeFrame(), menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        runBlocking {
+            scanner(device, logs, startedAtMillis = 900L, clock = { 1_000L }).runNow()
+        }
+
+        val lock = logs.single { it.contains("scan-lock-acquired") }
+        val dispatch = logs.single { it.contains("build-gesture-dispatch") }
+        val ready = logs.single { it.contains("build-menu-ready") }
+        assertTrue("the lock offset must be measured: $lock", lock.contains("sinceClickMs=100"))
+        assertTrue(
+            "the gesture offset must be measured: $dispatch",
+            dispatch.contains("sinceClickMs=100")
+        )
+        assertTrue("the ready offset must be measured: $ready", ready.contains("sinceClickMs=100"))
+        assertTrue(
+            "the dispatch must be logged before the menu is ready: $logs",
+            logs.indexOf(dispatch) < logs.indexOf(ready)
+        )
+    }
+
+    @Test
+    fun `run now does not tap Build when the panel is already open`() {
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(menu, menu, menu)
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertTrue("no Build tap on an open panel", device.buildTapBoxes.isEmpty())
+        assertFalse(
+            "the opening phase must be skipped: $phases",
+            phases.contains(RunNowPhase.OPENING_BUILD_MENU)
+        )
+        assertEquals(2, device.scrolls)
+        assertTrue(report.bottomReached)
+        assertTrue(logs.any { it.contains("header attempt=0 detected=true") })
+    }
+
+    @Test
+    fun `run now waits through a delayed panel opening`() {
+        val blank = frameWithoutHeader(emptyList(), state = GameState.HOME)
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(homeFrame(), blank, menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals(1, device.buildTapBoxes.size)
+        assertTrue(
+            "the first post-tap capture must be classified as not-ready: " + logs,
+            logs.any { it.contains("run opening attempt=1") && it.contains("decision=Wait") }
+        )
+        assertTrue(
+            "the second capture must confirm the panel: " + logs,
+            logs.any { it.contains("run opening attempt=2") && it.contains("decision=Ready") }
+        )
+        assertTrue(report.bottomReached)
+    }
+
+    @Test
+    fun `an unreadable menu caption keeps the panel open when structure proves it`() {
+        // After the Build tap the caption OCR misses, but wall rows are on the
+        // frame. That is structural proof of an open panel: no second tap and
+        // no abort.
+        val structural = frameWithoutHeader(
+            wallRow(17, 317, "2 500 000", 300),
+            state = GameState.HOME
+        )
+        val device = FakeDevice(homeFrame(), structural, structural, structural)
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertEquals(1, device.buildTapBoxes.size)
+        assertTrue(phases.contains(RunNowPhase.BUILD_MENU_STABLE))
+        assertTrue(logs.any {
+            it.contains("menu visually confirmed") && it.contains("wallTitles=1")
+        })
+        assertTrue(report.bottomReached)
+        assertEquals(1, report.candidates.size)
+    }
+
+    @Test
+    fun `run now stops without scrolling when a popup opens after the tap`() {
+        val popup = frameWithoutHeader(emptyList(), state = GameState.POPUP)
+        val device = FakeDevice(homeFrame(), popup)
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertEquals(1, device.buildTapBoxes.size)
+        assertEquals("no scroll after the popup", 0, device.scrolls)
+        assertTrue(phases.contains(RunNowPhase.ABORTED))
+        assertTrue(
+            "the note must record the popup: " + report.reason,
+            report.reason!!.contains("popup opened instead")
+        )
+    }
+
+    @Test
+    fun `run now refuses an unknown screen without tapping`() {
+        val unknown = bareStateFrame(
+            GameState.UNKNOWN,
+            0.1f,
+            listOf(line("unrelated", 100, 300, 400, 340))
+        )
+        val device = FakeDevice(unknown)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertTrue("no gesture on an unknown screen", device.buildTapBoxes.isEmpty())
+        assertEquals(0, device.scrolls)
+        assertTrue(
+            "the note must name the unknown screen: " + report.reason,
+            report.reason!!.contains("screen state unknown")
+        )
+    }
+
+    @Test
+    fun `run now aborts without a fallback gesture when the Build tap fails`() {
+        val device = FakeDevice(homeFrame())
+        device.buildTapResult = false
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals(1, device.buildTapBoxes.size)
+        assertEquals("no scroll after a failed tap", 0, device.scrolls)
+        assertTrue(
+            "the note must refuse to fall back: " + report.reason,
+            report.reason!!.contains("no fallback gesture")
+        )
+    }
+
+    @Test
+    fun `run now reaches the bottom after several real viewport moves`() {
+        val menuA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val menuB = frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300)
+        val device = FakeDevice(homeFrame(), menuA, menuB, menuB, menuB)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals(1, device.buildTapBoxes.size)
+        assertEquals(3, device.scrolls)
+        assertEquals("two distinct positions", 2, report.viewports)
+        assertTrue(report.bottomReached)
+        assertEquals(2, report.candidates.size)
+    }
+
+    @Test
+    fun `run now never reports an unaffordable row as affordable or a missing balance as zero`() {
+        // The row is detected and selectable, but the price box is the only
+        // classified resource: no live counter was read. Affordability must be
+        // unknown, and the balance must not be invented as zero.
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(homeFrame(), menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals(1, report.candidates.size)
+        assertNotNull("the row is still detected and selected", report.selected)
+        assertNull("an unreadable balance is unknown", report.goldBalance)
+        assertNull("unknown balance is not affordability", report.selectedAffordable)
+        assertTrue(report.selectedAffordability.contains("unknown"))
+    }
+
+    @Test
+    fun `a detected wall row with no readable price is not upgradeable`() {
+        // Rows were detected but none were readable enough to select. That is
+        // "no upgradeable wall", not an empty list and not a failed scan.
+        val menu = frame(wallRow(17, 317, null, 300))
+        val device = FakeDevice(homeFrame(), menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertTrue(report.candidates.isNotEmpty())
+        assertTrue(report.partialRows > 0)
+        assertTrue(report.eligible.isEmpty())
+        assertNull(report.selected)
+        assertNotNull("the reason must explain the empty selection", report.reason)
+        assertNull(report.selectedAffordable)
+    }
+
+    @Test
+    fun `a validated builder reading survives a later unreadable scan`() {
+        // First scan: the bottom strip is readable (`0/6`, regular face).
+        val builderLines = listOf(
+            line("Home village", 100, 200, 500, 240),
+            OcrLine("0/6", OcrBox(600, 2200, 700, 2260), emptyList())
+        )
+        val firstDevice = FakeDevice(frame(builderLines, face = BuilderFaceKind.REGULAR))
+        val firstLogs = mutableListOf<String>()
+
+        val first = runBlocking { scanner(firstDevice, firstLogs).scan() }
+
+        assertEquals(0, first.builderFree)
+        assertEquals(6, first.builderTotal)
+        assertEquals(WallBuilderState.EVIDENCE_LIVE, first.builderEvidence)
+
+        // Second scan: the strip is unreadable, but the repository still holds
+        // the validated reading. It must be retained, with its age — never
+        // replaced by "uncertain".
+        val secondDevice = FakeDevice(frame(emptyList()))
+        val secondLogs = mutableListOf<String>()
+
+        val second = runBlocking { scanner(secondDevice, secondLogs).scan() }
+
+        assertEquals(WallBuilderState.EVIDENCE_RETAINED, second.builderEvidence)
+        assertEquals(0, second.builderFree)
+        assertEquals(6, second.builderTotal)
+        assertTrue("the retained reading carries its age", second.builderAge.isNotEmpty())
+        assertTrue(
+            "the log must say the reading was retained: " + secondLogs,
+            secondLogs.any { it.contains("builders state evidence=retained") }
+        )
+    }
+
+    // ---- screen-state continuity: compatible states must not abort ----------
+
+    @Test
+    fun `a home state frame does not abort a scan that started as upgrade panel`() {
+        // HOME and UPGRADE_PANEL are compatible descriptions of the same open
+        // Buildings & Heroes panel. A state label change between them must not
+        // trigger the "screen changed mid-scan" abort.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frameWithoutHeader(
+            wallRow(16, 12, "1 000 000", 300),
+            state = GameState.HOME
+        )
+        val device = FakeDevice(frameA, frameB, frameB)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "compatible states must not abort: " + report.scanNote,
+            report.scanNote == null || !report.scanNote!!.contains("screen changed")
+        )
+        assertTrue("the traversal must scroll past the state label change", device.scrolls > 1)
+        assertEquals(2, report.candidates.size)
+        assertEquals(ScanOutcome.ROWS_DETECTED, report.outcome)
+    }
+
+    @Test
+    fun `an upgrade panel state frame does not abort a scan that started as home`() {
+        // The reverse direction: first frame HOME, second frame UPGRADE_PANEL.
+        // Both describe the same open panel; no abort.
+        val frameA = frameWithoutHeader(
+            wallRow(17, 317, "2 500 000", 300),
+            state = GameState.HOME
+        )
+        val frameB = frame(wallRow(16, 12, "1 000 000", 300), currencyTop = 300)
+        val device = FakeDevice(frameA, frameB, frameB)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "compatible states must not abort: " + report.scanNote,
+            report.scanNote == null || !report.scanNote!!.contains("screen changed")
+        )
+        assertTrue("the traversal must scroll past the state label change", device.scrolls > 1)
+        assertEquals(2, report.candidates.size)
+        assertEquals(ScanOutcome.ROWS_DETECTED, report.outcome)
+    }
+
+    @Test
+    fun `a genuine popup transition still aborts the scan`() {
+        // A change to a genuinely incompatible state (POPUP) must still abort
+        // with "screen changed mid-scan" and name the TRANSITIONING phase.
+        val frameA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val frameB = frameWithoutHeader(
+            listOf(line("Goblin Builder Offer", 200, 300, 600, 340)),
+            state = GameState.POPUP
+        )
+        val device = FakeDevice(frameA, frameB)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(
+            "a genuine transition must abort: " + report.scanNote,
+            report.scanNote!!.contains("screen changed mid-scan")
+        )
+        assertEquals(1, device.scrolls)
+        assertEquals(ScanOutcome.SCREEN_ABORT, report.outcome)
+    }
+
+    // ---- scan outcome reporting ---------------------------------------------
+
+    @Test
+    fun `outcome is rows detected when identified walls are found`() {
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(ScanOutcome.ROWS_DETECTED, report.outcome)
+        assertTrue(report.identifiedRows > 0)
+    }
+
+    @Test
+    fun `outcome is wall like uncertain when rows exist but none are identified`() {
+        // A wall row without a readable price is PARTIAL, not IDENTIFIED.
+        val menu = frame(wallRow(17, 317, null, 300))
+        val device = FakeDevice(menu, menu, menu)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(ScanOutcome.WALL_LIKE_UNCERTAIN, report.outcome)
+        assertTrue(report.candidates.isNotEmpty())
+        assertEquals(0, report.identifiedRows)
+        assertTrue(report.partialRows > 0)
+    }
+
+    @Test
+    fun `outcome is verified empty when the bottom is proven with zero rows`() {
+        val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        val middle = frame(listOf(line("Spring Trap 850 000", 200, 300, 600, 340)))
+        val device = FakeDevice(top, middle, middle, middle)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(ScanOutcome.VERIFIED_EMPTY, report.outcome)
+        assertTrue(report.bottomReached)
+        assertTrue(report.candidates.isEmpty())
+    }
+
+    @Test
+    fun `outcome is bottom unconfirmed when the scan ends without proving the bottom`() {
+        // A single viewport that can't scroll: the scan never proves the bottom.
+        val device = FakeDevice(
+            frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
+        )
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(ScanOutcome.BOTTOM_UNCONFIRMED, report.outcome)
+        assertFalse(report.bottomReached)
+    }
+
+    @Test
+    fun `outcome is partial scan when rows are found but the bottom is not proven`() {
+        val menuA = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val menuB = frame(listOf(line("Spring Trap 850 000", 200, 300, 600, 340)))
+        val device = FakeDevice(menuA, menuB)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(ScanOutcome.PARTIAL_SCAN, report.outcome)
+        assertTrue(report.candidates.isNotEmpty())
+        assertFalse(report.bottomReached)
     }
 }

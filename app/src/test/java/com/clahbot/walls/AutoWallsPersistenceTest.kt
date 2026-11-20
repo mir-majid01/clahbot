@@ -97,8 +97,77 @@ class AutoWallsPersistenceTest {
         assertEquals(WallCurrency.ELIXIR, loaded.selection.currency)
         assertEquals(0.8f, loaded.selection.minConfidence, 0.0001f)
         assertEquals(6, loaded.maxScrolls)
-        // Tapping preference round-trips with the rest of the config.
+        // Tapping preference round-trips with the rest of the config: the
+        // stored field is UI switch state, and the restart-time clearing is a
+        // separate, explicit step (see the C6 test below).
         assertTrue(loaded.allowTapping)
+    }
+
+    @Test
+    fun `C6 a restart clears the persisted tapping confirmation`() {
+        // Round 3.5 conflict C6: after an app restart the user must re-confirm
+        // the two-step switch — a persisted allowTapping=true must never be
+        // able to unlock tapping by itself. The process's first repository
+        // instance clears it once; a service recreation inside a live process
+        // does not re-clear it.
+        val repo = repository()
+        repo.saveConfig(AutoWallsConfig(enabled = true, allowTapping = true))
+        assertTrue(repo.loadConfig().allowTapping)
+
+        repo.clearTappingOnProcessStart()
+
+        assertFalse(
+            "the restart clear must wipe the persisted confirmation",
+            repo.loadConfig().allowTapping
+        )
+        // The rest of the configuration survives the clear.
+        val after = repo.loadConfig()
+        assertTrue(after.enabled)
+        // Clearing again is a no-op (nothing left to clear).
+        repo.clearTappingOnProcessStart()
+        assertFalse(repo.loadConfig().allowTapping)
+    }
+
+    @Test
+    fun `C8 a scan id round-trips through the stored scan`() {
+        val repo = repository()
+        val report = AutoWallsScanReport(
+            at = 1_000L,
+            foregroundPackage = "com.supercell.clashofclans",
+            gameForeground = true,
+            captured = true,
+            scanId = 4242L,
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH,
+            minConfidence = 0.6f
+        )
+        repo.saveScan(report)
+
+        val loaded = repo.loadScan()
+        assertEquals(
+            "the persisted report must be tieable to its scan",
+            4242L,
+            loaded!!.scanId
+        )
+    }
+
+    @Test
+    fun `C8 an old scan file without a scan id loads as zero`() {
+        val repo = repository()
+        // A legacy StoredScan JSON: no scanId field was ever written.
+        java.nio.file.Files.write(
+            File(directory, "auto_walls_scan.json").toPath(),
+            """
+            {"at":500,"captured":false,"schemaVersion":1}
+            """.trimIndent().toByteArray()
+        )
+
+        val loaded = repo.loadScan()
+        assertEquals(
+            "a pre-Round-3.5 stored scan must read as scanId=0",
+            0L,
+            loaded!!.scanId
+        )
     }
 
     @Test

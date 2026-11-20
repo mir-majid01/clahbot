@@ -193,6 +193,16 @@ class GameScreenEngine {
         fun hasAny(vararg keys: String): Boolean =
             dialog.any { line -> keys.any { key -> line.text.contains(key) } }
 
+        // Offer words are also ordinary captions inside the Buildings & Heroes
+        // list (the Goblin Builder Offer card), so an offer/deal anchor must
+        // not turn the open menu itself into a popup. The same menu-anchored
+        // predicate as [upgradePanelState] decides; a genuine offer popup over
+        // the open menu is therefore suppressed too — accepted for now, it is
+        // the cheaper failure (Round 3.3).
+        val menuAnchored = lines.any {
+            it.text.contains("buildingsheroes") || it.text.startsWith("wallx")
+        }
+
         return when {
             hasAny("reload", "connectionlost", "disconnected") ->
                 PopupKind.CONNECTION_LOST to 0.9f
@@ -206,7 +216,7 @@ class GameScreenEngine {
                 PopupKind.RATE_OR_SEASON to 0.85f
             hasAny("season", "specialoffer", "leagueoffer") ->
                 PopupKind.RATE_OR_SEASON to 0.7f
-            hasAny("offer", "deal") ->
+            hasAny("offer", "deal") && !menuAnchored ->
                 PopupKind.SHOP_OR_OFFER to 0.75f
             else -> null
         }

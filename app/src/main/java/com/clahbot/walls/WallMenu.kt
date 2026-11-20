@@ -1,5 +1,6 @@
 package com.clahbot.walls
 
+import com.clahbot.ocr.OcrBox
 import com.clahbot.ocr.OcrLine
 import kotlin.math.abs
 
@@ -42,6 +43,51 @@ object WallMenu {
      */
     const val EMPTY_VIEWPORT_WARNING = 2
 
+    /**
+     * Independent evidence that the Buildings & Heroes list is open.
+     *
+     * The header OCR is a single, fragile read: the real device recordings show
+     * a plainly visible menu reported as "list not detected" (the top-band read
+     * missed "Buildings & Heroes") and a menu mid-scan reported as "header
+     * disappeared" while the list was still on screen. One OCR miss must never
+     * mean "the menu is closed", so the decision is taken from four independent
+     * signals and the log names which ones fired.
+     */
+    data class Evidence(
+        /** The panel caption was read, tolerantly ("Buildigs", "Buildngs", ...). */
+        val headerText: Boolean = false,
+        /** Wall row titles ("Wall x 30") anywhere on the frame. */
+        val wallTitles: Int = 0,
+        /** Right-hand list cards: a title line with a price line in its band. */
+        val rowCards: Int = 0,
+        /** Text lines inside the right-hand list panel. */
+        val rightPanelLines: Int = 0,
+        /** A close/back control read in the panel's top-right corner. */
+        val closeControl: Boolean = false,
+    ) {
+        /**
+         * Strong structural proof that the list panel is on screen, independent
+         * of the caption OCR. Two stacked title+price cards cannot appear
+         * anywhere but an open list panel.
+         */
+        val structurallyOpen: Boolean get() = rowCards >= MIN_ROW_CARDS
+
+        /** Any evidence at all that this is the open list. */
+        val any: Boolean get() = headerText || wallTitles > 0 || structurallyOpen || closeControl
+
+        /** Why the evidence counts as open, in the order the panel was read. */
+        fun describe(): String {
+            val parts = buildList {
+                add("headerText=$headerText")
+                add("wallTitles=$wallTitles")
+                add("rowCards=$rowCards")
+                add("panelLines=$rightPanelLines")
+                add("closeControl=$closeControl")
+            }
+            return parts.joinToString(" ")
+        }
+    }
+
     data class State(
         val headerDetected: Boolean,
         val scanEnabled: Boolean,
@@ -56,11 +102,39 @@ object WallMenu {
          * scanner logs this on every failed attempt so a refusal can be
          * explained without guessing.
          */
-        val headerDetail: String = ""
+        val headerDetail: String = "",
+        /**
+         * The box of the header text that anchored this inspection — the
+         * panel's own caption. It is the only MEASURED evidence of where the
+         * list panel starts horizontally, so the scroll geometry
+         * ([WallListTraversal.measurePanel]) derives its x band from it instead
+         * of assuming a fraction of the screen width. Null when the inspection
+         * anchored on a wall title instead of the header.
+         */
+        val headerBox: OcrBox? = null,
+        /** The independent signals behind [scanEnabled]. */
+        val evidence: Evidence = Evidence(),
+        /**
+         * Confidence that the list panel is visually open, 0..1. The scanner
+         * may only abort a traversal when this is low AND the screen changed
+         * confidently; an OCR miss alone can never abort.
+         */
+        val menuConfidence: Float = 0f,
     )
 
-    /** Inspects a captured frame for the list header. */
-    fun inspect(lines: List<OcrLine>, frameHeight: Int): State {
+    /**
+     * Inspects a captured frame for the list panel.
+     *
+     * The caption read is attempted first (it is the cleanest anchor when it
+     * works), then independent structural evidence decides. `scanEnabled` is
+     * true when ANY strong evidence is present, so a single OCR miss on a
+     * plainly visible menu no longer refuses the scan or aborts it mid-way.
+     *
+     * @param frameWidth frame width in pixels, used to isolate the right-hand
+     *   list panel. When 0 the evidence degrades to the whole frame and never
+     *   invents rows.
+     */
+    fun inspect(lines: List<OcrLine>, frameHeight: Int, frameWidth: Int = 0): State {
         val limit = if (frameHeight > 0) {
             (frameHeight * HEADER_TOP_FRACTION).toInt().coerceAtLeast(1)
         } else {
@@ -73,7 +147,9 @@ object WallMenu {
             .joinToString(" | ")
             .ifEmpty { "(no text in the top band)" }
 
-        val heights = top.map { it.box!!.height }.sorted()
+        val heights = (if (top.isNotEmpty()) top else lines.filter { it.box != null })
+            .map { it.box!!.height }
+            .sorted()
         val medianHeight = if (heights.isEmpty()) 24f else heights[heights.size / 2].toFloat()
         val bandGap = (medianHeight * HEADER_LINE_GAP).coerceAtLeast(36f)
 
@@ -98,44 +174,159 @@ object WallMenu {
             if (buildings != null && heroes != null) listOf(buildings, heroes) else emptyList()
         }
 
-        if (header.isEmpty()) {
-            // Fallback: a strict `Wall x N` title is unambiguous proof that the
-            // Buildings & Heroes list is open. The header itself is sometimes
-            // missed — the tabs can be OCR'd as a single unreadable line, or the
-            // "Heroes" tab sits under an icon — and the device log recorded a
-            // frame with `Wall x 254` plainly visible that was still refused as
-            // "list not detected". A wall title cannot appear anywhere else, so
-            // it is a safe anchor; the row title is now the header.
-            val wallTitle = top
-                .firstOrNull { WALL_TITLE.matches(normalize(it.text)) }
-                ?: lines.firstOrNull { it.box != null && WALL_TITLE.matches(normalize(it.text)) }
-            if (wallTitle != null) {
-                return State(
-                    headerDetected = true,
-                    scanEnabled = true,
-                    listTop = (wallTitle.box!!.top - wallTitle.box!!.height).coerceAtLeast(0),
-                    listBottom = frameHeight.coerceAtLeast(wallTitle.box!!.bottom),
-                    headerDetail = "header missed; anchored on wall title " +
-                        "\"${wallTitle.text.trim()}\" at y=${wallTitle.box!!.top} from [$detail]"
-                )
+        // ---- independent structural evidence --------------------------------
+        val rightLines = lines.filter { line ->
+            val box = line.box ?: return@filter false
+            line.text.isNotBlank() &&
+                (frameWidth <= 0 || box.centerX >= frameWidth * RIGHT_PANEL_LEFT_FRACTION)
+        }
+        val wallTitles = lines.count { line ->
+            line.box != null && WALL_TITLE.matches(normalize(line.text))
+        }
+        val rowCards = countRowCards(rightLines)
+        val closeControl = detectCloseControl(rightLines, frameWidth, frameHeight)
+        val evidence = Evidence(
+            headerText = header.isNotEmpty(),
+            wallTitles = wallTitles,
+            rowCards = rowCards,
+            rightPanelLines = rightLines.size,
+            closeControl = closeControl,
+        )
+
+        if (header.isNotEmpty()) {
+            val top1 = header.minOf { it.box!!.top }.coerceAtLeast(0)
+            val bottom = header.maxOf { it.box!!.bottom }
+            val headerBox = OcrBox(
+                header.minOf { it.box!!.left }.coerceAtLeast(0),
+                top1,
+                header.maxOf { it.box!!.right },
+                bottom,
+            )
+            return State(
+                headerDetected = true,
+                scanEnabled = true,
+                listTop = bottom.coerceAtLeast(0),
+                listBottom = frameHeight.coerceAtLeast(bottom),
+                headerDetail = "header read at y=$top1..$bottom from [$detail]",
+                headerBox = headerBox,
+                evidence = evidence,
+                menuConfidence = 0.95f,
+            )
+        }
+
+        // The caption was missed. A `Wall x N` title is unambiguous proof that
+        // the list is open, and so are the list's own stacked row cards. Neither
+        // can appear anywhere else on the village screen.
+        val panelBox = panelBoxOf(rightLines)
+        if (evidence.any) {
+            // The wall row is the measured start of the list. The panel box can
+            // include a "Suggested upgrades" caption above the first row, so it
+            // is only the fallback when no wall title was read this frame.
+            val wallTitleTop = lines.firstOrNull {
+                it.box != null && WALL_TITLE.matches(normalize(it.text))
+            }?.box?.top
+            val anchorTop = wallTitleTop ?: panelBox?.top ?: 0
+            val fallbackListTop = (anchorTop - medianHeight.toInt()).coerceAtLeast(0)
+            val confidence = when {
+                evidence.structurallyOpen && evidence.wallTitles > 0 -> 0.90f
+                evidence.structurallyOpen -> 0.85f
+                evidence.wallTitles > 0 -> 0.70f
+                else -> 0.55f
             }
             return State(
                 headerDetected = false,
-                scanEnabled = false,
-                reason = "Buildings & Heroes list not detected - open the wall list, " +
-                    "then tap Scan screen again",
-                headerDetail = detail
+                scanEnabled = true,
+                listTop = fallbackListTop,
+                listBottom = frameHeight.coerceAtLeast(anchorTop),
+                headerDetail = "header unreadable; menu visually confirmed by " +
+                    "structure [${evidence.describe()}] top-band=[$detail]",
+                // The row cards are the only measured horizontal evidence of
+                // the panel on this frame, so they anchor the swipe band.
+                headerBox = panelBox,
+                evidence = evidence,
+                menuConfidence = confidence,
             )
         }
-        val top1 = header.minOf { it.box!!.top }.coerceAtLeast(0)
-        val bottom = header.maxOf { it.box!!.bottom }
+
         return State(
-            headerDetected = true,
-            scanEnabled = true,
-            listTop = bottom.coerceAtLeast(0),
-            listBottom = frameHeight.coerceAtLeast(bottom),
-            headerDetail = "matched at y=$top1..$bottom from [$detail]"
+            headerDetected = false,
+            scanEnabled = false,
+            reason = "Buildings & Heroes list not detected - open the wall list, " +
+                "then tap Scan screen again",
+            headerDetail = "menu not detected [${evidence.describe()}] top-band=[$detail]",
+            evidence = evidence,
+            menuConfidence = 0f,
         )
+    }
+
+    /**
+     * Counts stacked list cards in the right-hand panel: a band that holds both
+     * a title-shaped line (letters) and a price-shaped number (four or more
+     * digits). This is deliberately structural — it does not need the caption,
+     * a level badge or a readable wall title.
+     */
+    private fun countRowCards(rightLines: List<OcrLine>): Int {
+        if (rightLines.isEmpty()) return 0
+        val sorted = rightLines
+            .filter { it.box != null }
+            .sortedBy { it.box!!.centerY }
+        if (sorted.isEmpty()) return 0
+        val heights = sorted.map { it.box!!.height }.sorted()
+        val median = (heights[heights.size / 2]).coerceAtLeast(8)
+        val bandGap = (median * ROW_CARD_BAND_FACTOR).toInt().coerceAtLeast(16)
+        val bands = mutableListOf<MutableList<OcrLine>>()
+        for (line in sorted) {
+            val current = bands.lastOrNull()
+            val sameBand = current?.lastOrNull()?.let {
+                abs(it.box!!.centerY - line.box!!.centerY) <= bandGap
+            } ?: false
+            if (sameBand) current!!.add(line) else bands += mutableListOf(line)
+        }
+        return bands.count { band ->
+            val hasTitle = band.any { isTitleShaped(it.text) }
+            val hasPrice = band.any { PRICE_SHAPED.containsMatchIn(it.text) }
+            hasTitle && hasPrice
+        }
+    }
+
+    /** A line that looks like a row title, not a bare number or badge. */
+    private fun isTitleShaped(text: String): Boolean {
+        val letters = text.count { it.isLetter() }
+        return letters >= 2
+    }
+
+    /**
+     * The measured horizontal/vertical extent of the right-hand panel, from the
+     * lines that were actually read inside it. Used as the scroll anchor when
+     * the caption itself was missed.
+     */
+    private fun panelBoxOf(rightLines: List<OcrLine>): OcrBox? {
+        val boxes = rightLines.mapNotNull { it.box }
+        if (boxes.isEmpty()) return null
+        return OcrBox(
+            left = boxes.minOf { it.left },
+            top = boxes.minOf { it.top },
+            right = boxes.maxOf { it.right },
+            bottom = boxes.maxOf { it.bottom },
+        )
+    }
+
+    /** A close / back control read in the panel's top-right area. */
+    private fun detectCloseControl(
+        rightLines: List<OcrLine>,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): Boolean {
+        if (frameWidth <= 0 || frameHeight <= 0) return false
+        return rightLines.any { line ->
+            val box = line.box ?: return@any false
+            val text = normalize(line.text)
+            val isControl = text == "x" || text == "close" || text == "back" ||
+                line.text.trim() == "×"
+            isControl &&
+                box.centerX >= frameWidth * CLOSE_CONTROL_RIGHT_FRACTION &&
+                box.centerY <= frameHeight * CLOSE_CONTROL_TOP_FRACTION
+        }
     }
 
     data class Merge(
@@ -205,14 +396,17 @@ object WallMenu {
 
     private fun isBuildings(text: String): Boolean {
         val normalized = normalize(text)
-        return normalized.contains("building") ||
-            normalized.contains("bulding") ||
-            normalized.contains("buildng")
+        // OCR variants seen on the real device: "buildings", "buildigs",
+        // "buildngs", "buldings". The minimum length keeps the HOME screen's
+        // bare "Build" hammer label from being read as the panel caption.
+        return (normalized.startsWith("build") && normalized.length >= MIN_BUILDINGS_LENGTH) ||
+            normalized.startsWith("buld")
     }
 
     private fun isHeroes(text: String): Boolean = normalize(text).contains("hero")
 
-    private fun normalize(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
+    private fun normalize(text: String): String =
+        text.lowercase().replace('×', 'x').filter { it.isLetterOrDigit() }
 
     /**
      * The same strict `Wall x N` identity [WallDiscovery] uses. Duplicated here
@@ -230,7 +424,7 @@ object WallMenu {
      */
     fun listSignature(lines: List<OcrLine>, frameHeight: Int): List<String> {
         val listTop = inspect(lines, frameHeight)
-            .takeIf { it.headerDetected }
+            .takeIf { it.scanEnabled }
             ?.listTop
             ?.takeIf { it > 0 }
         return lines.mapNotNull { line ->
@@ -255,4 +449,28 @@ object WallMenu {
 
     /** Currency value used when the price (and therefore the icon) was unreadable. */
     private const val UNKNOWN_CURRENCY = "unknown"
+
+    // ---- structural panel evidence (Round 3.5 "Next Update") ---------------
+
+    /** Minimum normalized length for a buildings caption ("buildings", "buildigs"). */
+    private const val MIN_BUILDINGS_LENGTH = 6
+
+    /** Cards needed before the panel is accepted from structure alone. */
+    const val MIN_ROW_CARDS = 2
+
+    /**
+     * The right-hand list panel starts at roughly 55 % of the landscape frame.
+     * Left of this is the village map, which never holds row cards.
+     */
+    private const val RIGHT_PANEL_LEFT_FRACTION = 0.50f
+
+    /** Two lines within this multiple of the median height share a card band. */
+    private const val ROW_CARD_BAND_FACTOR = 1.6f
+
+    /** A price-shaped number: four or more digits, with grouping separators. */
+    private val PRICE_SHAPED = Regex("\\d{4,}|\\d{1,3}(?:[ ,.]\\d{3})+")
+
+    /** A close control sits in the far top-right corner of the panel. */
+    private const val CLOSE_CONTROL_RIGHT_FRACTION = 0.80f
+    private const val CLOSE_CONTROL_TOP_FRACTION = 0.18f
 }

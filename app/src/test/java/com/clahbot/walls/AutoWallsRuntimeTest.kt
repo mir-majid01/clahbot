@@ -86,7 +86,7 @@ class AutoWallsRuntimeTest {
             return tapResult
         }
 
-        override suspend fun scroll(): Boolean {
+        override suspend fun scroll(panel: WallListTraversal.WallListPanel?): Boolean {
             scrolls++
             return scrollResult
         }

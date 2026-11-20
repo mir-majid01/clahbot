@@ -39,7 +39,14 @@ import java.util.Locale
 class AutoWallsDevice(
     private val engine: GameScreenEngine,
     private val reader: AppResultsReader,
-    private val gestureAuthority: GestureAuthority? = null,
+    /**
+     * Mandatory since Round 3.5 (conflict C4a): every gesture this device
+     * dispatches goes through the ONE GestureAuthority. Callers pass
+     * `GestureAuthority.shared()`. The old nullable form silently fell back
+     * to a direct accessibility dispatch for scan swipes when no authority
+     * was wired — that bypass no longer exists.
+     */
+    private val gestureAuthority: GestureAuthority,
     private val sessionId: Long = 0L
 ) : WallDevice {
 
@@ -58,9 +65,17 @@ class AutoWallsDevice(
     /** Id of the scan that owns the screen right now (0 when idle). */
     override var scanOwnerId: Long = 0L
 
-    private val gameInput = GameInput(gestureAuthority ?: GestureAuthority.shared(), sessionId)
+    /** Monotonic capture counter for the timing log. */
+    private var captureIndex = 0
+
+    private val gameInput = GameInput(gestureAuthority, sessionId)
 
     override suspend fun observe(): WallFrame? {
+        captureIndex++
+        val requestedAt = System.currentTimeMillis()
+        AppEventLog.log(
+            "auto-walls-timing capture-requested index=$captureIndex at=$requestedAt"
+        )
         val frame = ClahAccessibilityService.captureGameFrame() ?: return null
         lastFrame = frame
         val startedAt = System.currentTimeMillis()
@@ -87,9 +102,18 @@ class AutoWallsDevice(
         )
         wallFrame.builderFaceAt = { box -> faceSampler.classify(box) }
         wallFrame.builderFaceDetail = { faceSampler.diagnostic() }
+        // Movement detection must not rest on OCR alone: attach the OCR-free
+        // view of the panel region to the frame the scanner compares.
+        wallFrame.visualProfile = { panelProfile(frame.bitmap) }
         AppEventLog.log(
             "auto-walls-2.0 observe frame=${frame.bitmap.width}x${frame.bitmap.height} " +
                 "lines=${page.lines.size}->${lines.size} ocrMs=${System.currentTimeMillis() - startedAt}"
+        )
+        AppEventLog.log(
+            "auto-walls-timing capture-completed index=$captureIndex " +
+                "at=${System.currentTimeMillis()} " +
+                "captureToOcrMs=${startedAt - requestedAt} " +
+                "ocrMs=${System.currentTimeMillis() - startedAt}"
         )
         return wallFrame
     }
@@ -275,16 +299,78 @@ class AutoWallsDevice(
         )
     }
 
+    /**
+     * The Build-hammer navigation tap for Run now.
+     *
+     * It is dispatched through the shared [GestureAuthority] like every other
+     * gesture, but with its own reason and a one-shot navigation grant, SHARED
+     * ownership (so it never starts or holds a wall transaction) and a frame
+     * hash of empty (the tap is aimed from the freshest capture, and the menu
+     * is expected to change right after it). "Allow tapping" stays off: the
+     * authority recognises exactly this grant and nothing else.
+     */
+    override suspend fun tapBuildButton(box: ScreenBox): Boolean {
+        val frame = lastFrame ?: return false
+        val bitmap = frame.bitmap
+        if (bitmap.width <= 0 || bitmap.height <= 0) return false
+        val centre = GameInput.toScreen(box.centerX, box.centerY, frame)
+        AppEventLog.log(
+            "auto-walls-2.0 run build tap frame=${bitmap.width}x${bitmap.height} " +
+                "box=(${box.left},${box.top})..(${box.right},${box.bottom}) " +
+                "screen=(${centre.x},${centre.y}) " +
+                "reason=${GestureAuthority.SCAN_NAVIGATION_REASON} " +
+                "allowTapping=${gestureAuthority.wallTappingAllowed()}"
+        )
+        AppEventLog.log(
+            "auto-walls-timing build-gesture-dispatched at=${System.currentTimeMillis()} " +
+                "screen=(${centre.x},${centre.y}) reason=${GestureAuthority.SCAN_NAVIGATION_REASON}"
+        )
+        // Navigation is scoped to this scan session only; it is released in
+        // finally even when the authority refuses or the dispatch fails.
+        gestureAuthority.beginScanNavigation(scanOwnerId)
+        try {
+            swipeTransactionId++
+            val command = GestureCommand(
+                kind = GestureCommand.Kind.Tap(
+                    ScreenBox(
+                        centre.x,
+                        centre.y,
+                        centre.x + 1,
+                        centre.y + 1
+                    )
+                ),
+                sessionId = scanOwnerId,
+                transactionId = swipeTransactionId,
+                frameHash = "",
+                captureTimestampMillis = 0L,
+                expiresAtMillis = System.currentTimeMillis() + 5_000,
+                priority = GesturePriority.SHARED,
+                screenOwnership = ScreenOwnership.SHARED,
+                cancelToken = CancelToken(),
+                owner = OWNER,
+                reason = GestureAuthority.SCAN_NAVIGATION_REASON
+            )
+            val result = gestureAuthority.enqueueAndAwait(command, null)
+            AppEventLog.log(
+                "auto-walls-2.0 run build tap result=" +
+                    (result::class.simpleName ?: result.toString())
+            )
+            return result == GestureResult.Completed
+        } finally {
+            gestureAuthority.endScanNavigation(scanOwnerId)
+        }
+    }
+
     /** Starts the wall transaction on the first gesture of an upgrade. */
     private fun ensureWallTxn() {
         if (!txnStarted) {
-            txnStarted = gestureAuthority?.startWallTxn(sessionId) == true
+            txnStarted = gestureAuthority.startWallTxn(sessionId)
         }
     }
 
     override fun endWallTxn() {
         if (txnStarted) {
-            gestureAuthority?.endWallTxn()
+            gestureAuthority.endWallTxn()
             txnStarted = false
         }
     }
@@ -296,20 +382,22 @@ class AutoWallsDevice(
      * [scroll] it only swipes — it never taps — and it goes through the shared
      * [GestureAuthority] so the dispatch gate sees it.
      */
-    override suspend fun scrollBack(steps: Int): Int {
+    override suspend fun scrollBack(steps: Int, panel: WallListTraversal.WallListPanel?): Int {
         val frame = lastFrame ?: return 0
         val bitmap = frame.bitmap
         if (bitmap.width <= 0 || bitmap.height <= 0 || steps <= 0) return 0
-        val x = scrollX(bitmap.width)
         // Restoring means moving the LIST CONTENT back up, which is a swipe
         // DOWNWARD on screen (top -> bottom).
-        val from = GameInput.toScreen(x, (bitmap.height * SCROLL_TO_FRACTION).toInt(), frame)
-        val to = GameInput.toScreen(x, (bitmap.height * SCROLL_FROM_FRACTION).toInt(), frame)
+        val arc = WallListTraversal.swipeArc(panel, bitmap.width, bitmap.height)
+        val from = GameInput.toScreen(arc.x, arc.fromY, frame)
+        val to = GameInput.toScreen(arc.x, arc.toY, frame)
         var performed = 0
         repeat(steps) {
             val ok = dispatchScanSwipe(
                 from.x, from.y, to.x, to.y, SCROLL_SWIPE_MS,
-                reason = "scan-scroll-restore"
+                reason = "scan-scroll-restore",
+                panel = panel,
+                arc = arc
             )
             if (!ok) return performed
             performed++
@@ -323,16 +411,18 @@ class AutoWallsDevice(
      * reverse swipe inside the list panel, dispatched through the shared
      * authority like every other scan gesture.
      */
-    override suspend fun scrollUp(): Boolean {
+    override suspend fun scrollUp(panel: WallListTraversal.WallListPanel?): Boolean {
         val frame = lastFrame ?: return false
         val bitmap = frame.bitmap
         if (bitmap.width <= 0 || bitmap.height <= 0) return false
-        val x = scrollX(bitmap.width)
-        val from = GameInput.toScreen(x, (bitmap.height * SCROLL_TO_FRACTION).toInt(), frame)
-        val to = GameInput.toScreen(x, (bitmap.height * SCROLL_FROM_FRACTION).toInt(), frame)
+        val arc = WallListTraversal.swipeArc(panel, bitmap.width, bitmap.height)
+        val from = GameInput.toScreen(arc.x, arc.fromY, frame)
+        val to = GameInput.toScreen(arc.x, arc.toY, frame)
         return dispatchScanSwipe(
             from.x, from.y, to.x, to.y, SCROLL_SWIPE_MS,
-            reason = "scan-scroll-correct-restore"
+            reason = "scan-scroll-correct-restore",
+            panel = panel,
+            arc = arc
         )
     }
 
@@ -341,25 +431,29 @@ class AutoWallsDevice(
      * gesture is not proof the list moved: the runtime re-scans and re-selects
      * from the fresh frame, never replaying a stale coordinate.
      *
-     * The x coordinate is placed in the panel area (right side of the frame)
-     * rather than the frame centre, because the Buildings & Heroes list panel
-     * is on the right side of the landscape game screen. Swiping the centre
-     * would hit the village map and scroll the camera instead.
+     * The arc is derived from the panel the scanner MEASURED on this frame
+     * (header box, list bounds, builder strip) so the gesture provably starts
+     * and ends inside the scrollable list. Without a measured panel it falls
+     * back to the documented screen fractions, and the dispatch log records
+     * which one was used — the diagnostic exists precisely because those
+     * fractions were never verified against the real panel.
      *
      * Every scan swipe is dispatched through the shared [GestureAuthority] with
      * owner `AutoWallsDevice` and a `scan-scroll` reason, so the single
      * dispatch point can tell it apart from a wall-upgrade tap.
      */
-    override suspend fun scroll(): Boolean {
+    override suspend fun scroll(panel: WallListTraversal.WallListPanel?): Boolean {
         val frame = lastFrame ?: return false
         val bitmap = frame.bitmap
         if (bitmap.width <= 0 || bitmap.height <= 0) return false
-        val x = scrollX(bitmap.width)
-        val from = GameInput.toScreen(x, (bitmap.height * SCROLL_FROM_FRACTION).toInt(), frame)
-        val to = GameInput.toScreen(x, (bitmap.height * SCROLL_TO_FRACTION).toInt(), frame)
+        val arc = WallListTraversal.swipeArc(panel, bitmap.width, bitmap.height)
+        val from = GameInput.toScreen(arc.x, arc.fromY, frame)
+        val to = GameInput.toScreen(arc.x, arc.toY, frame)
         return dispatchScanSwipe(
             from.x, from.y, to.x, to.y, SCROLL_SWIPE_MS,
-            reason = "scan-scroll"
+            reason = "scan-scroll",
+            panel = panel,
+            arc = arc
         )
     }
 
@@ -371,10 +465,6 @@ class AutoWallsDevice(
      * refuses every other automation surface. With "Allow tapping" off the
      * authority also refuses anything from this owner that is not a
      * `scan-scroll` swipe.
-     *
-     * When no authority is wired (JVM tests, or a service that has not
-     * connected yet) the direct accessibility path is used so the scan still
-     * works; both paths write a GESTURE line.
      */
     private suspend fun dispatchScanSwipe(
         fromX: Int,
@@ -382,28 +472,28 @@ class AutoWallsDevice(
         toX: Int,
         toY: Int,
         durationMs: Long,
-        reason: String
+        reason: String,
+        panel: WallListTraversal.WallListPanel? = null,
+        arc: WallListTraversal.SwipeArc? = null,
     ): Boolean {
         val frame = lastFrame
         val bitmap = frame?.bitmap
         val w = bitmap?.width ?: 0
         val h = bitmap?.height ?: 0
+        val strip = WallDiscovery.builderStripRegion(w, h)
         AppEventLog.log(
             "auto-walls-2.0 scroll reason=$reason " +
                 "frame=${w}x$h " +
                 "from=($fromX,$fromY) to=($toX,$toY) dur=${durationMs}ms " +
                 "fromFrac=(${frac(fromX, w)},${frac(fromY, h)}) " +
                 "toFrac=(${frac(toX, w)},${frac(toY, h)}) " +
-                "insideListPanel=${isInsideListPanel(fromX, w)}"
+                "insideListPanel=${isInsideListPanel(fromX, w)} " +
+                "measuredPanel=${panel != null && (arc?.insideMeasuredPanel == true)} " +
+                "panel=[${panel?.listTop ?: 0}..${panel?.listBottom ?: 0}] " +
+                "x=[${panel?.leftX ?: 0}..${panel?.rightX ?: 0}] " +
+                "overlapsBuilderStrip=${fromX >= strip.left && fromY >= strip.top} " +
+                "panelDetail=\"${panel?.detail ?: "fallback fractions"}\""
         )
-        val authority = gestureAuthority
-        if (authority == null) {
-            return ClahAccessibilityService.swipeOnScreen(
-                fromX, fromY, toX, toY, durationMs,
-                owner = OWNER,
-                reason = reason
-            )
-        }
         swipeTransactionId++
         val command = GestureCommand(
             kind = GestureCommand.Kind.Swipe(fromX, fromY, toX, toY, durationMs),
@@ -421,7 +511,7 @@ class AutoWallsDevice(
             owner = OWNER,
             reason = reason
         )
-        val result = authority.enqueueAndAwait(command, null)
+        val result = gestureAuthority.enqueueAndAwait(command, null)
         return result == GestureResult.Completed
     }
 
@@ -454,6 +544,51 @@ class AutoWallsDevice(
 
     override fun now(): Long = System.currentTimeMillis()
 
+    /**
+     * Coarse mean-luminance bands of the list-panel region, used as the
+     * OCR-free half of movement detection. The region is the right-hand part of
+     * the frame above the builder strip — where the Buildings & Heroes rows
+     * live — so a scroll changes these numbers even when every line of text on
+     * the rows is identical (repeated buildings, repeated wall groups).
+     */
+    private fun panelProfile(bitmap: Bitmap): WallListTraversal.WallVisualProfile? {
+        if (bitmap.width <= 0 || bitmap.height <= 0) return null
+        val strip = WallDiscovery.builderStripRegion(bitmap.width, bitmap.height)
+        val left = (bitmap.width * PROFILE_LEFT_FRACTION).toInt()
+        val top = (bitmap.height * PROFILE_TOP_FRACTION).toInt()
+        val right = bitmap.width
+        val bottom = minOf((bitmap.height * PROFILE_BOTTOM_FRACTION).toInt(), strip.top)
+        if (right - left < 8 || bottom - top < 8) return null
+        val crop = runCatching {
+            Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+        }.getOrNull() ?: return null
+        val scaled = runCatching {
+            Bitmap.createScaledBitmap(
+                crop, PROFILE_WIDTH, WallListTraversal.VISUAL_BANDS, true
+            )
+        }.getOrNull() ?: run { crop.recycle(); return null }
+        val rows = scaled.height
+        val cols = scaled.width
+        if (rows != WallListTraversal.VISUAL_BANDS || cols <= 0) {
+            scaled.recycle(); crop.recycle(); return null
+        }
+        val pixels = IntArray(rows * cols)
+        runCatching { scaled.getPixels(pixels, 0, cols, 0, 0, cols, rows) }
+        scaled.recycle()
+        crop.recycle()
+        if (pixels.isEmpty()) return null
+        val means = IntArray(rows)
+        for (y in 0 until rows) {
+            var sum = 0
+            for (x in 0 until cols) {
+                val c = pixels[y * cols + x]
+                sum += ((c shr 16) and 0xff + (c shr 8) and 0xff + (c and 0xff)) / 3
+            }
+            means[y] = sum / cols
+        }
+        return WallListTraversal.WallVisualProfile(means.toList())
+    }
+
     companion object {
         /** Owner name every scan swipe is dispatched under. */
         private const val OWNER = "AutoWallsDevice"
@@ -461,16 +596,20 @@ class AutoWallsDevice(
         /** Scroll x as a fraction of frame width: inside the right-side list panel.
          *  The Buildings & Heroes panel starts at ~55-60 % of the landscape frame.
          *  This puts the swipe at ~75-78 % of the width, well within the panel
-         *  and away from the village map on the left. */
-        private const val SCROLL_X_FRACTION = 0.78f
+         *  and away from the village map on the left.
+         *
+         *  Public so the read-only diagnostic can record where the swipe
+         *  actually lands instead of a drifting copy of the numbers. The
+         *  diagnostic measures this; it does not assert it is correct. */
+        const val SCROLL_X_FRACTION = 0.78f
         /** Top of the swipe arc as a fraction of frame height. */
-        private const val SCROLL_FROM_FRACTION = 0.68f
+        const val SCROLL_FROM_FRACTION = 0.68f
         /** Bottom of the swipe arc as a fraction of frame height. */
-        private const val SCROLL_TO_FRACTION = 0.38f
+        const val SCROLL_TO_FRACTION = 0.38f
         /** Left edge of the list panel as a fraction of frame width. */
-        private const val LIST_PANEL_LEFT_FRACTION = 0.55f
+        const val LIST_PANEL_LEFT_FRACTION = 0.55f
         /** Duration of one swipe in milliseconds. */
-        private const val SCROLL_SWIPE_MS = 350L
+        const val SCROLL_SWIPE_MS = 350L
         /** Pause between restore swipes so the list settles before the next one. */
         private const val SCROLL_SETTLE_MS = 500L
 
@@ -491,6 +630,18 @@ class AutoWallsDevice(
 
         /** Upscale factor for the targeted field and strip re-reads. */
         private const val REREAD_SCALE = 3
+
+        /** Left edge of the region the movement profile samples, as a fraction. */
+        private const val PROFILE_LEFT_FRACTION = 0.50f
+
+        /** Top edge of the region the movement profile samples, as a fraction. */
+        private const val PROFILE_TOP_FRACTION = 0.05f
+
+        /** Bottom edge of the region, as a fraction, clamped to the strip top. */
+        private const val PROFILE_BOTTOM_FRACTION = 0.68f
+
+        /** Horizontal resolution of the movement profile. */
+        private const val PROFILE_WIDTH = 24
 
         /** Contrast multiplier applied to the upscaled crop before OCR. */
         private const val CONTRAST = 1.15f
