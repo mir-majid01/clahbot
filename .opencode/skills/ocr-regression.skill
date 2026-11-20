@@ -1,0 +1,62 @@
+# AutoClash: ocr-regression Skill
+
+**Purpose**: Screenshot fixtures, OCR accuracy validation, confidence threshold management, and regression testing for AutoClash OCR-based screen scanning (Wall Discovery, Wall Selection). Portable skill file — no OCR runtime, no ML Kit integration, no on-device processing required during reconciliation.
+
+**Scope**: OCR regression testing workflow design and fixture management. Actual OCR processing deferred to P1 execution.
+
+**OCR Workflow** (documented pattern):
+
+```
+1. capture screenshot of game screen (via ADB: screencap -p)
+2. save fixture to reference directory
+3. run OCR on fixture using ML Kit / Tesseract / RapidOCR
+4. compare extracted text/confidence against baseline
+5. flag deviations as regression or acceptable variance
+```
+
+**Screenshot Fixtures** (reference images stored in repo):
+
+| Fixture | Description | Used By |
+|---|---|---|
+| `screenshots/scan_game.png` | Full game screen capture, 12-second scan window | OCR regression baseline |
+| `screenshots/selection_ui.png` | Wall selection screen after OCR | OCR accuracy validation |
+| `screenshots/config_ui.png` | Configuration screen (pay, min confidence) | UI regression |
+
+**Baseline OCR Results** (expected output from reference fixtures):
+
+| Fixture | Expected Text | Min Confidence | Notes |
+|---|---|---|---|
+| `scan_game.png` | Game state OCR results | ≥ 0.6 confidence | 12-second scan window per Phase 1 |
+| `selection_ui.png` | Wall names, pay options, min confidence | ≥ 0.5 confidence | Persists to auto_walls_config.json |
+| `config_ui.png` | Pay with options, confidence slider | ≥ 0.7 confidence | User-configurable parameters |
+
+**Confidence Thresholds** (per-scan settings):
+
+| Threshold | Value | Purpose |
+|---|---|---|
+| default_min_confidence | 0.5 | Minimum confidence for OCR result acceptance |
+| scan_window_seconds | 12 | Maximum scan duration (Phase 1) |
+| regression_deviation | 0.1 | Allowed confidence drift before flagging regression |
+
+**Regression Testing** (workflow, not active during reconciliation):
+
+```
+1. capture new screenshot under same conditions
+2. run OCR comparison against baseline fixture
+3. compute: |new_confidence - baseline_confidence| / baseline_confidence
+4. if deviation > 0.1 (10%): flag as regression
+5. if new text differs from baseline: log as potential UI change
+```
+
+**Constraints**:
+- Read-only: documents OCR regression workflow; does not run OCR, capture screenshots, or modify fixtures during reconciliation
+- No ADB, no device interaction, no APK interaction
+- Part of the "four project-specific skills" for P1 execution
+- Fixture images and baselines would be created during P1, not reconciliation
+
+**Integration**:
+- Pairs with `autoclash-state` for state-aware OCR (e.g., only scan when in `ocr_scanning` state)
+- Pairs with `gesture-concurrency` for gesture-then-OCR sequences
+- Pairs with `differential-review` if OCR-related code changes are under review
+
+**Note**: The Phase 1 commit (`a6df04b`) adds "Scan game screen (12 s)" requiring Clash on screen, captures a real frame, runs full-page ML Kit OCR + WallDiscovery + WallSelection. This skill documents the regression testing framework for that OCR pipeline.

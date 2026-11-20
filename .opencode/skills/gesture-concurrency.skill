@@ -1,0 +1,56 @@
+# AutoClash: gesture-concurrency Skill
+
+**Purpose**: Serialized gesture execution, cancellation, timeout handling, and conflict management for AutoClash automation flows. Portable skill file — no heavyweight agent framework, no background timers, no persistent state.
+
+**Scope**: Gesture execution control for AutoClash automation, ensuring no race conditions, overlapping taps, or stuck states.
+
+**Core Principles**:
+
+| Principle | Description |
+|---|---|
+| **Serialized execution** | Gestures are queued and executed one at a time; no overlapping or concurrent gesture streams |
+| **Cancellation support** | In-progress gestures can be cancelled via explicit cancel signal or new "cancel" gesture |
+| **Timeout enforcement** | Each gesture has a maximum wait time; if exceeded, gesture is aborted and recovery path is triggered |
+| **Conflict detection** | If two gestures target the same UI element or screen region, the later is rejected or serialized |
+
+**Gesture Execution Flow**:
+
+```
+1. receive gesture command
+2. check for active gesture → if active, either queue or cancel based on policy
+3. acquire lock on target screen region
+4. execute gesture (tap, scroll, swipe)
+5. start timeout timer
+6. on completion: release lock, record outcome
+7. on timeout: abort, release lock, trigger recovery
+8. on cancellation: release lock, record cancelled status
+```
+
+**Timeout Policy**:
+- Default timeout: 10 seconds per gesture
+- Long-running gestures (OCR scan): 12 seconds (as noted in Phase 1: "Scan game screen (12 s)")
+- If timeout exceeded: flag as failed, transition to `recovery` state, log event
+
+**Cancellation Signals**:
+- "cancel" gesture or command
+- New gesture targeting same region (conflict detection)
+- External signal (ADB input, UI element tap outside expected flow)
+
+**Conflict Handling**:
+- If gesture A is in progress and gesture B targets same element:
+  - If B arrives within A's timeout: B is queued after A completes
+  - If B arrives after A's timeout: B is rejected, A continues
+  - Both gestures log their outcome for audit
+
+**Constraints**:
+- Read-only: documents gesture execution pattern; does not execute gestures
+- No ADB, no device interaction, no APK interaction during reconciliation
+- Part of the "four project-specific skills" for P1 execution
+- Intended for workflow design, not runtime execution
+
+**Integration**:
+- Pairs with `autoclash-state` for state-aware gesture flows
+- Pairs with `ocr-regression` for gesture-then-OCR sequences (e.g., tap then scan)
+- Pairs with `differential-review` if gesture-related code changes are under review
+
+**Note**: The prior audit found that `allowTapping stays false` everywhere in the Phase 1 code, and the legacy macro card and macro data are untouched. This skill documents the gesture execution layer that would enforce serialized execution when `allowTapping` is set to `true` in future flows.

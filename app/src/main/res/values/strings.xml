@@ -34,4 +34,35 @@
     <string name="macro_input_hint">Macro name</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_ok">OK</string>
+    <!-- Village Planner -->
+    <string name="village_planner_title">Village Planner</string>
+    <string name="village_planner_open">Open planner</string>
+    <string name="village_planner_import">Import JSON</string>
+    <string name="village_planner_no_profiles">No imported village profiles</string>
+    <string name="village_planner_no_profiles_detail">Import a Clash export JSON to begin.</string>
+    <string name="village_planner_active">ACTIVE</string>
+    <string name="village_planner_copy_tag">Copy tag</string>
+    <string name="village_planner_delete">Delete</string>
+    <string name="village_planner_priority">Priority</string>
+    <string name="village_planner_verification">Tag verification</string>
+    <string name="village_planner_verified">Verified — scan authorized</string>
+    <string name="village_planner_not_verified">Not verified — scan blocked</string>
+    <string name="village_planner_wall_inventory">Wall inventory</string>
+    <string name="village_planner_pending">Pending pieces</string>
+    <string name="village_planner_maxed">Maxed pieces</string>
+    <string name="village_planner_dry_run">Dry-run plan</string>
+    <string name="village_planner_builders_unknown">Builders: unknown (no validated builder data) · upgrades blocked</string>
+    <string name="village_planner_delete_confirm_title">Delete profile?</string>
+    <string name="village_planner_delete_confirm_detail">This disables the profile until re-imported.</string>
+    <string name="village_planner_disable">Disable</string>
+    <string name="village_planner_priority_title">Custom wall-level priority</string>
+    <string name="village_planner_priority_detail">Enter wall levels in priority order, comma-separated (e.g. 13,14,15). Empty = strategy-only ordering.</string>
+    <string name="village_planner_priority_label">Level order</string>
+    <string name="village_planner_apply">Apply</string>
+    <string name="village_planner_scan_result">Last scan</string>
+    <string name="village_planner_account_not_verified">Account not verified — verify the player tag before running</string>
+    <string name="village_planner_no_plan">No plan computed</string>
+    <string name="village_planner_no_target">No eligible wall target</string>
+    <string name="village_planner_copied">Player tag copied</string>
+    <string name="village_planner_import_error_title">Import failed</string>
 </resources>

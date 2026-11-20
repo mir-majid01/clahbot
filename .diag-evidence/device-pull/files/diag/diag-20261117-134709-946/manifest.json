@@ -1,0 +1,1106 @@
+{
+  "finishedAtMillis": 1794903434835,
+  "id": "diag-20261117-134709-946",
+  "imagesEnabled": true,
+  "notes": [],
+  "observations": [
+    {
+      "capturedAtMillis": 1794903430577,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2473,
+            "top": 920
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropFile": "face-1-0.jpg",
+            "decisive": true,
+            "geometry": "side\u003d54px scaleOf\u003d1.00 dx\u003d0 dy\u003d0 badge\u003d(2398,920)-(2473,961)",
+            "goblinScore": 0.8176361,
+            "kind": "GOBLIN",
+            "labScore": 0.3021777,
+            "margin": 0.2861554,
+            "normalScore": 0.53148067
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        }
+      ],
+      "images": [
+        {
+          "bytes": 320605,
+          "height": 576,
+          "name": "frame-1.jpg",
+          "region": "frame-1",
+          "width": 1280
+        },
+        {
+          "bytes": 9156,
+          "height": 141,
+          "name": "face-1-0.jpg",
+          "region": "face-1-0",
+          "width": 162
+        },
+        {
+          "bytes": 96677,
+          "height": 392,
+          "name": "strip-1.jpg",
+          "region": "strip-1",
+          "width": 816
+        },
+        {
+          "bytes": 305866,
+          "height": 1224,
+          "name": "panel-1.jpg",
+          "region": "panel-1",
+          "width": 1224
+        }
+      ],
+      "index": 1,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "2 847743 | 179 | M-A-J-D | 2699 380 | K-A-S-HM-1-R | NEW | d22H | 95 403 | 7 669 | 24",
+        "headerDetected": false,
+        "listBottom": 0,
+        "listSignature": [
+          "179",
+          "24",
+          "ended",
+          "battie",
+          "majd",
+          "kashm1r",
+          "collect",
+          "d22h",
+          "new",
+          "brew",
+          "4a8h",
+          "brew",
+          "upgrade",
+          "2847743",
+          "2699380",
+          "95403",
+          "7669",
+          "6h3m",
+          "free",
+          "16172",
+          "build"
+        ],
+        "listTop": 0,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "reason": "Buildings \u0026 Heroes list not detected - open the wall list, then tap Scan screen again",
+        "scanEnabled": false,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 90,
+            "left": 124,
+            "right": 194,
+            "top": 51
+          },
+          "normalized": "179",
+          "text": "179"
+        },
+        {
+          "box": {
+            "bottom": 375,
+            "left": 189,
+            "right": 239,
+            "top": 343
+          },
+          "normalized": "24",
+          "text": "24"
+        },
+        {
+          "box": {
+            "bottom": 849,
+            "left": 174,
+            "right": 259,
+            "top": 825
+          },
+          "normalized": "ended",
+          "text": "Ended"
+        },
+        {
+          "box": {
+            "bottom": 1183,
+            "left": 173,
+            "right": 311,
+            "top": 1147
+          },
+          "normalized": "battie",
+          "text": "Battie"
+        },
+        {
+          "box": {
+            "bottom": 133,
+            "left": 313,
+            "right": 486,
+            "top": 89
+          },
+          "normalized": "majd",
+          "text": "M-A-J-D"
+        },
+        {
+          "box": {
+            "bottom": 171,
+            "left": 325,
+            "right": 488,
+            "top": 140
+          },
+          "normalized": "kashm1r",
+          "text": "K-A-S-HM-1-R"
+        },
+        {
+          "box": {
+            "bottom": 386,
+            "left": 450,
+            "right": 525,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 201,
+            "left": 629,
+            "right": 684,
+            "top": 189
+          },
+          "normalized": "d22h",
+          "text": "d22H"
+        },
+        {
+          "box": {
+            "bottom": 173,
+            "left": 716,
+            "right": 762,
+            "top": 152
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 1062,
+            "left": 1585,
+            "right": 1634,
+            "top": 1036
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 672,
+            "left": 1872,
+            "right": 1922,
+            "top": 657
+          },
+          "normalized": "4a8h",
+          "text": "4a8H"
+        },
+        {
+          "box": {
+            "bottom": 827,
+            "left": 1897,
+            "right": 1941,
+            "top": 806
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 714,
+            "left": 2012,
+            "right": 2103,
+            "top": 685
+          },
+          "normalized": "upgrade",
+          "text": "Upgrade"
+        },
+        {
+          "box": {
+            "bottom": 84,
+            "left": 2356,
+            "right": 2524,
+            "top": 46
+          },
+          "normalized": "2847743",
+          "text": "2 847743"
+        },
+        {
+          "box": {
+            "bottom": 162,
+            "left": 2331,
+            "right": 2511,
+            "top": 129
+          },
+          "normalized": "2699380",
+          "text": "2699 380"
+        },
+        {
+          "box": {
+            "bottom": 245,
+            "left": 2385,
+            "right": 2510,
+            "top": 214
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 330,
+            "left": 2412,
+            "right": 2510,
+            "top": 304
+          },
+          "normalized": "7669",
+          "text": "7 669"
+        },
+        {
+          "box": {
+            "bottom": 421,
+            "left": 2405,
+            "right": 2510,
+            "top": 385
+          },
+          "normalized": "6h3m",
+          "text": "6H 3M"
+        },
+        {
+          "box": {
+            "bottom": 676,
+            "left": 2452,
+            "right": 2562,
+            "top": 641
+          },
+          "normalized": "free",
+          "text": "FRee!"
+        },
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2561,
+            "top": 920
+          },
+          "normalized": "16172",
+          "text": "1/6 172"
+        },
+        {
+          "box": {
+            "bottom": 1182,
+            "left": 2428,
+            "right": 2533,
+            "top": 1147
+          },
+          "normalized": "build",
+          "text": "Build"
+        }
+      ],
+      "productionBuilderReading": "builders 0/5 free · 5 busy · Goblin Builder offer detected | status\u003dNONE_AVAILABLE free\u003d0 total\u003d5 busy\u003d5 goblin\u003dtrue/true face\u003dGOBLIN confidence\u003d0.9",
+      "screenState": {
+        "closeButton": {
+          "bottom": 145,
+          "left": 170,
+          "right": 204,
+          "top": 126
+        },
+        "confidence": 0.45,
+        "contributing": [
+          "closeButton:(170,126)-(204,145)",
+          "keyword:build x1",
+          "state:HOME"
+        ],
+        "meanSaturation": 0.5697018,
+        "meanValue": 0.57344437,
+        "state": "HOME"
+      },
+      "success": true
+    },
+    {
+      "capturedAtMillis": 1794903432214,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2473,
+            "top": 920
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropFile": "face-2-0.jpg",
+            "decisive": true,
+            "geometry": "side\u003d54px scaleOf\u003d1.00 dx\u003d0 dy\u003d0 badge\u003d(2398,920)-(2473,961)",
+            "goblinScore": 0.81743747,
+            "kind": "GOBLIN",
+            "labScore": 0.30140013,
+            "margin": 0.28585678,
+            "normalScore": 0.5315807
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        }
+      ],
+      "images": [
+        {
+          "bytes": 320849,
+          "height": 576,
+          "name": "frame-2.jpg",
+          "region": "frame-2",
+          "width": 1280
+        },
+        {
+          "bytes": 9223,
+          "height": 141,
+          "name": "face-2-0.jpg",
+          "region": "face-2-0",
+          "width": 162
+        },
+        {
+          "bytes": 96765,
+          "height": 392,
+          "name": "strip-2.jpg",
+          "region": "strip-2",
+          "width": 816
+        },
+        {
+          "bytes": 306028,
+          "height": 1224,
+          "name": "panel-2.jpg",
+          "region": "panel-2",
+          "width": 1224
+        }
+      ],
+      "index": 2,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "2847743( | 179 | M-A-JO | 2699 380 | K-A-S-H-M-I-R | NEW | 22 | 95 403 | 7 669 | 24",
+        "headerDetected": false,
+        "listBottom": 0,
+        "listSignature": [
+          "179",
+          "24",
+          "ended",
+          "battle",
+          "majo",
+          "kashmir",
+          "collect",
+          "22",
+          "new",
+          "brew",
+          "4d8h",
+          "brew",
+          "upgrade",
+          "2847743",
+          "2699380",
+          "95403",
+          "7669",
+          "gh3m",
+          "free",
+          "16172",
+          "build"
+        ],
+        "listTop": 0,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "reason": "Buildings \u0026 Heroes list not detected - open the wall list, then tap Scan screen again",
+        "scanEnabled": false,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 90,
+            "left": 124,
+            "right": 194,
+            "top": 51
+          },
+          "normalized": "179",
+          "text": "179"
+        },
+        {
+          "box": {
+            "bottom": 375,
+            "left": 189,
+            "right": 239,
+            "top": 343
+          },
+          "normalized": "24",
+          "text": "24"
+        },
+        {
+          "box": {
+            "bottom": 849,
+            "left": 174,
+            "right": 259,
+            "top": 825
+          },
+          "normalized": "ended",
+          "text": "Ended"
+        },
+        {
+          "box": {
+            "bottom": 1186,
+            "left": 173,
+            "right": 310,
+            "top": 1146
+          },
+          "normalized": "battle",
+          "text": "Battle"
+        },
+        {
+          "box": {
+            "bottom": 133,
+            "left": 314,
+            "right": 486,
+            "top": 96
+          },
+          "normalized": "majo",
+          "text": "M-A-JO"
+        },
+        {
+          "box": {
+            "bottom": 165,
+            "left": 315,
+            "right": 492,
+            "top": 139
+          },
+          "normalized": "kashmir",
+          "text": "K-A-S-H-M-I-R"
+        },
+        {
+          "box": {
+            "bottom": 386,
+            "left": 458,
+            "right": 525,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 200,
+            "left": 660,
+            "right": 671,
+            "top": 188
+          },
+          "normalized": "22",
+          "text": "22"
+        },
+        {
+          "box": {
+            "bottom": 175,
+            "left": 716,
+            "right": 762,
+            "top": 154
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 1061,
+            "left": 1589,
+            "right": 1634,
+            "top": 1039
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 672,
+            "left": 1872,
+            "right": 1913,
+            "top": 660
+          },
+          "normalized": "4d8h",
+          "text": "4d8H"
+        },
+        {
+          "box": {
+            "bottom": 828,
+            "left": 1899,
+            "right": 1942,
+            "top": 801
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 714,
+            "left": 2012,
+            "right": 2106,
+            "top": 688
+          },
+          "normalized": "upgrade",
+          "text": "Upgrade"
+        },
+        {
+          "box": {
+            "bottom": 85,
+            "left": 2342,
+            "right": 2538,
+            "top": 46
+          },
+          "normalized": "2847743",
+          "text": "2847743("
+        },
+        {
+          "box": {
+            "bottom": 162,
+            "left": 2331,
+            "right": 2510,
+            "top": 130
+          },
+          "normalized": "2699380",
+          "text": "2699 380"
+        },
+        {
+          "box": {
+            "bottom": 245,
+            "left": 2382,
+            "right": 2510,
+            "top": 213
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 330,
+            "left": 2412,
+            "right": 2510,
+            "top": 304
+          },
+          "normalized": "7669",
+          "text": "7 669"
+        },
+        {
+          "box": {
+            "bottom": 423,
+            "left": 2415,
+            "right": 2515,
+            "top": 385
+          },
+          "normalized": "gh3m",
+          "text": "GH 3M"
+        },
+        {
+          "box": {
+            "bottom": 676,
+            "left": 2452,
+            "right": 2562,
+            "top": 641
+          },
+          "normalized": "free",
+          "text": "FRee!"
+        },
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2561,
+            "top": 920
+          },
+          "normalized": "16172",
+          "text": "1/6 172"
+        },
+        {
+          "box": {
+            "bottom": 1182,
+            "left": 2428,
+            "right": 2533,
+            "top": 1147
+          },
+          "normalized": "build",
+          "text": "Build"
+        }
+      ],
+      "productionBuilderReading": "builders 0/5 free · 5 busy · Goblin Builder offer detected | status\u003dNONE_AVAILABLE free\u003d0 total\u003d5 busy\u003d5 goblin\u003dtrue/true face\u003dGOBLIN confidence\u003d0.9",
+      "screenState": {
+        "closeButton": {
+          "bottom": 145,
+          "left": 170,
+          "right": 204,
+          "top": 126
+        },
+        "confidence": 0.9,
+        "contributing": [
+          "closeButton:(170,126)-(204,145)",
+          "keyword:battle x1",
+          "keyword:build x1",
+          "state:HOME"
+        ],
+        "meanSaturation": 0.5684883,
+        "meanValue": 0.5732405,
+        "state": "HOME"
+      },
+      "success": true
+    },
+    {
+      "capturedAtMillis": 1794903433654,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2473,
+            "top": 920
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropFile": "face-3-0.jpg",
+            "decisive": true,
+            "geometry": "side\u003d54px scaleOf\u003d1.00 dx\u003d0 dy\u003d0 badge\u003d(2398,920)-(2473,961)",
+            "goblinScore": 0.81737936,
+            "kind": "GOBLIN",
+            "labScore": 0.30323574,
+            "margin": 0.2858987,
+            "normalScore": 0.53148067
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        }
+      ],
+      "images": [
+        {
+          "bytes": 320931,
+          "height": 576,
+          "name": "frame-3.jpg",
+          "region": "frame-3",
+          "width": 1280
+        },
+        {
+          "bytes": 9140,
+          "height": 141,
+          "name": "face-3-0.jpg",
+          "region": "face-3-0",
+          "width": 162
+        },
+        {
+          "bytes": 96543,
+          "height": 392,
+          "name": "strip-3.jpg",
+          "region": "strip-3",
+          "width": 816
+        },
+        {
+          "bytes": 306273,
+          "height": 1224,
+          "name": "panel-3.jpg",
+          "region": "panel-3",
+          "width": 1224
+        }
+      ],
+      "index": 3,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "2 847 743 ( | 179 | M-A-J--D | 2 699 380 | K-A-S-H-M-1-R | NEW | Md22H | 95 403 | 7 669 | 24",
+        "headerDetected": false,
+        "listBottom": 0,
+        "listSignature": [
+          "179",
+          "24",
+          "ended",
+          "battle",
+          "majd",
+          "kashm1r",
+          "collect",
+          "md22h",
+          "new",
+          "abrew",
+          "4dbh",
+          "brew",
+          "upgrade",
+          "2847743",
+          "2699380",
+          "95403",
+          "7669",
+          "6h3m",
+          "free",
+          "16172",
+          "build"
+        ],
+        "listTop": 0,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "reason": "Buildings \u0026 Heroes list not detected - open the wall list, then tap Scan screen again",
+        "scanEnabled": false,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 91,
+            "left": 124,
+            "right": 205,
+            "top": 51
+          },
+          "normalized": "179",
+          "text": "179"
+        },
+        {
+          "box": {
+            "bottom": 375,
+            "left": 189,
+            "right": 239,
+            "top": 343
+          },
+          "normalized": "24",
+          "text": "24"
+        },
+        {
+          "box": {
+            "bottom": 849,
+            "left": 174,
+            "right": 259,
+            "top": 825
+          },
+          "normalized": "ended",
+          "text": "Ended"
+        },
+        {
+          "box": {
+            "bottom": 1185,
+            "left": 173,
+            "right": 311,
+            "top": 1146
+          },
+          "normalized": "battle",
+          "text": "Battle"
+        },
+        {
+          "box": {
+            "bottom": 133,
+            "left": 314,
+            "right": 486,
+            "top": 90
+          },
+          "normalized": "majd",
+          "text": "M-A-J--D"
+        },
+        {
+          "box": {
+            "bottom": 165,
+            "left": 315,
+            "right": 492,
+            "top": 138
+          },
+          "normalized": "kashm1r",
+          "text": "K-A-S-H-M-1-R"
+        },
+        {
+          "box": {
+            "bottom": 386,
+            "left": 450,
+            "right": 525,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 201,
+            "left": 629,
+            "right": 683,
+            "top": 189
+          },
+          "normalized": "md22h",
+          "text": "Md22H"
+        },
+        {
+          "box": {
+            "bottom": 175,
+            "left": 708,
+            "right": 761,
+            "top": 152
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 1061,
+            "left": 1568,
+            "right": 1633,
+            "top": 1039
+          },
+          "normalized": "abrew",
+          "text": "a Brew"
+        },
+        {
+          "box": {
+            "bottom": 672,
+            "left": 1873,
+            "right": 1914,
+            "top": 657
+          },
+          "normalized": "4dbh",
+          "text": "4dBH"
+        },
+        {
+          "box": {
+            "bottom": 829,
+            "left": 1870,
+            "right": 1948,
+            "top": 798
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 713,
+            "left": 2012,
+            "right": 2103,
+            "top": 685
+          },
+          "normalized": "upgrade",
+          "text": "Upgrade"
+        },
+        {
+          "box": {
+            "bottom": 84,
+            "left": 2358,
+            "right": 2537,
+            "top": 46
+          },
+          "normalized": "2847743",
+          "text": "2 847 743 ("
+        },
+        {
+          "box": {
+            "bottom": 163,
+            "left": 2331,
+            "right": 2511,
+            "top": 129
+          },
+          "normalized": "2699380",
+          "text": "2 699 380"
+        },
+        {
+          "box": {
+            "bottom": 245,
+            "left": 2382,
+            "right": 2510,
+            "top": 213
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 330,
+            "left": 2412,
+            "right": 2510,
+            "top": 304
+          },
+          "normalized": "7669",
+          "text": "7 669"
+        },
+        {
+          "box": {
+            "bottom": 416,
+            "left": 2405,
+            "right": 2511,
+            "top": 387
+          },
+          "normalized": "6h3m",
+          "text": "6H 3M"
+        },
+        {
+          "box": {
+            "bottom": 676,
+            "left": 2452,
+            "right": 2562,
+            "top": 641
+          },
+          "normalized": "free",
+          "text": "FRee!"
+        },
+        {
+          "box": {
+            "bottom": 961,
+            "left": 2398,
+            "right": 2561,
+            "top": 920
+          },
+          "normalized": "16172",
+          "text": "1/6 172"
+        },
+        {
+          "box": {
+            "bottom": 1182,
+            "left": 2428,
+            "right": 2533,
+            "top": 1147
+          },
+          "normalized": "build",
+          "text": "Build"
+        }
+      ],
+      "productionBuilderReading": "builders 0/5 free · 5 busy · Goblin Builder offer detected | status\u003dNONE_AVAILABLE free\u003d0 total\u003d5 busy\u003d5 goblin\u003dtrue/true face\u003dGOBLIN confidence\u003d0.9",
+      "screenState": {
+        "closeButton": {
+          "bottom": 145,
+          "left": 170,
+          "right": 204,
+          "top": 126
+        },
+        "confidence": 0.9,
+        "contributing": [
+          "closeButton:(170,126)-(204,145)",
+          "keyword:battle x1",
+          "keyword:build x1",
+          "state:HOME"
+        ],
+        "meanSaturation": 0.5697662,
+        "meanValue": 0.5735754,
+        "state": "HOME"
+      },
+      "success": true
+    }
+  ],
+  "startedAtMillis": 1794903429968
+}

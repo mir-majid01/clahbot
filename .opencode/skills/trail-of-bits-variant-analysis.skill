@@ -1,0 +1,45 @@
+# Trail of Bits: variant-analysis Skill
+
+**Purpose**: Analyze code variants, feature flags, and conditional branches to assess which paths are exercised, which are dead code, and where signing/credential configurations differ across variants.
+
+**Scope**: Read-only static analysis; no installs, no project modifications, no device interaction.
+
+**Portable**: Single skill file. Uses `git`, `ast-grep`, and grep-pattern matching. No heavyweight framework required.
+
+**Usage**:
+```
+variant-analysis <git-ref> --path <path> --pattern <pattern>
+```
+- `<git-ref>`: commit, branch, or tag to analyze
+- `--path`: optional path filter
+- `--pattern`: optional AST pattern to search for (e.g., signingConfigs, credential reads)
+
+**Output**:
+- Summary of variants found across the git history
+- Identification of code that handles signing credentials in different ways
+- Detection of conditional paths that may expose or hide credentials
+- Flagging of dead code or unexercised branches
+
+**Key bindings / Aliases**:
+- `trail-of-bits variant-analysis` — invoke from OpenCode session
+- Can be combined with `git log --all --oneline` and `ast -g` for pattern search
+
+**What it scans for**:
+- `signingConfigs` blocks across commits
+- `acCredential()` calls and their source (env, local.properties, CI secrets)
+- Literal passwords or store passwords in build files
+- gitignored file exposure patterns
+- Cross-comparison of how signing configuration evolved
+
+**Constraints**:
+- Read-only: no modifications to any files, git history, or remote references
+- No installs, no ADB interaction, no device interaction
+- Designed for codebase introspection only
+
+**Example**:
+```
+variant-analysis main --pattern "storePassword|keyPassword"
+```
+Would search the entire `main` branch history for any occurrence of `storePassword` or `keyPassword` assignments, flagging commits that externalized credentials vs. those that kept them literal.
+
+**Associated skills**: Pairs with `differential-review` for full change tracking, and `ocr-regression` if screenshot comparison of UI variants is needed.

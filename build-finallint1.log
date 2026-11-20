@@ -1,0 +1,77 @@
+> Task :ocr:preBuild UP-TO-DATE
+> Task :ocr:preDebugBuild UP-TO-DATE
+> Task :ocr:mergeDebugJniLibFolders UP-TO-DATE
+> Task :ocr:mergeDebugNativeLibs NO-SOURCE
+> Task :ocr:stripDebugDebugSymbols NO-SOURCE
+> Task :ocr:copyDebugJniLibsProjectAndLocalJars UP-TO-DATE
+> Task :ocr:checkKotlinGradlePluginConfigurationErrors
+> Task :ocr:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResources UP-TO-DATE
+> Task :ocr:packageDebugResources UP-TO-DATE
+> Task :ocr:parseDebugLocalResources UP-TO-DATE
+> Task :ocr:processDebugManifest UP-TO-DATE
+> Task :ocr:generateDebugRFile UP-TO-DATE
+> Task :ocr:compileDebugKotlin UP-TO-DATE
+> Task :ocr:extractDebugAnnotations UP-TO-DATE
+> Task :ocr:extractDeepLinksForAarDebug UP-TO-DATE
+> Task :ocr:javaPreCompileDebug UP-TO-DATE
+> Task :ocr:compileDebugJavaWithJavac NO-SOURCE
+> Task :ocr:mergeDebugGeneratedProguardFiles UP-TO-DATE
+> Task :ocr:mergeDebugConsumerProguardFiles UP-TO-DATE
+> Task :ocr:mergeDebugShaders UP-TO-DATE
+> Task :ocr:compileDebugShaders NO-SOURCE
+> Task :ocr:generateDebugAssets UP-TO-DATE
+> Task :ocr:packageDebugAssets UP-TO-DATE
+> Task :ocr:prepareDebugArtProfile UP-TO-DATE
+> Task :ocr:prepareLintJarForPublish UP-TO-DATE
+> Task :ocr:processDebugJavaRes UP-TO-DATE
+> Task :ocr:mergeDebugJavaResource UP-TO-DATE
+> Task :ocr:syncDebugLibJars UP-TO-DATE
+> Task :ocr:writeDebugAarMetadata UP-TO-DATE
+> Task :ocr:bundleDebugLocalLintAar UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:compileDebugAidl UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :ocr:compileDebugLibraryResources UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :ocr:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE
+> Task :app:extractProguardFiles UP-TO-DATE
+> Task :app:preDebugAndroidTestBuild SKIPPED
+> Task :app:generateDebugAndroidTestResValues UP-TO-DATE
+> Task :ocr:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :ocr:createFullJarDebug UP-TO-DATE
+> Task :ocr:extractProguardFiles UP-TO-DATE
+> Task :ocr:preDebugAndroidTestBuild UP-TO-DATE
+> Task :ocr:generateDebugAndroidTestResValues UP-TO-DATE
+> Task :ocr:writeDebugLintModelMetadata UP-TO-DATE
+> Task :ocr:generateDebugLintModel UP-TO-DATE
+> Task :app:generateDebugLintReportModel
+> Task :ocr:lintAnalyzeDebug UP-TO-DATE
+> Task :app:lintAnalyzeDebug
+
+> Task :app:lintReportDebug
+Wrote HTML report to file:///C:/Users/HP/Desktop/clahBOT/app/build/reports/lint-results-debug.html
+
+> Task :app:lintDebug
+
+BUILD SUCCESSFUL in 3m 51s
+58 actionable tasks: 6 executed, 52 up-to-date

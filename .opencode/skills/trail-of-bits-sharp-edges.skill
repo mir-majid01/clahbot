@@ -1,0 +1,45 @@
+# Trail of Bits: sharp-edges Skill
+
+**Purpose**: Identify "sharp edges" in the codebase — fragile patterns, risky assumptions, and security-vulnerable constructs that are easy to get wrong and hard to detect without explicit review.
+
+**Scope**: Read-only static analysis; identifies patterns that could lead to security issues, data leaks, or runtime failures.
+
+**Portable**: Single skill file. No framework dependencies. Uses git history + AST pattern matching.
+
+**Usage**:
+```
+sharp-edges <git-ref> --pattern <anti-pattern> --severity <level>
+```
+- `<git-ref>`: commit, branch, or tag to scan
+- `--pattern`: regex or AST pattern to search for
+- `--severity`: optional severity filter (low, medium, high)
+
+**Output**:
+- List of sharp-edge patterns found in the codebase
+- Location (file:line) of each match
+- Brief explanation of why the pattern is risky
+- Suggested remediation (if read-only, just flag for follow-up)
+
+**Key bindings / Aliases**:
+- `trail-of-bits sharp-edges` — invoke from OpenCode session
+
+**Common patterns flagged**:
+- Literal credentials in build files (`storePassword = "..."`, `keyPassword = "..."`)
+- Missing or weak input validation
+- Dangerous regex patterns that could cause ReDoS
+- Hardcoded paths or URLs
+- Missing or weak authentication checks
+- Exposure of sensitive data in logs or error messages
+
+**Constraints**:
+- Read-only: only reports findings; does not modify any files
+- No history rewrite, no force-push, no remote changes
+- Designed for audit and review workflows
+
+**Example**:
+```
+sharp-edges main --pattern "storePassword\s*=\s*\"[^\"]+\"" --severity high
+```
+Would flag any literal password assignments in the `main` branch, which is exactly the case with the old `app/build.gradle.kts` on `origin/main` that still has `storePassword = "AutoClash-2026-Release"`.
+
+**Associated skills**: Works with `differential-review` to track when sharp edges are introduced or removed, and with `ast-grep` for more precise pattern matching.

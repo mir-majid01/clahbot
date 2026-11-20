@@ -1,0 +1,78 @@
+Starting a Gradle Daemon, 9 busy and 2 incompatible and 1 stopped Daemons could not be reused, use --status for details
+Warning: SDK processing. This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:compileDebugAidl UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :ocr:preBuild UP-TO-DATE
+> Task :ocr:preDebugBuild UP-TO-DATE
+> Task :ocr:writeDebugAarMetadata UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResources UP-TO-DATE
+> Task :ocr:packageDebugResources UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:processDebugManifest UP-TO-DATE
+> Task :app:mergeDebugResources
+> Task :app:parseDebugLocalResources
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :ocr:compileDebugLibraryResources UP-TO-DATE
+> Task :ocr:parseDebugLocalResources UP-TO-DATE
+> Task :ocr:generateDebugRFile UP-TO-DATE
+> Task :ocr:checkKotlinGradlePluginConfigurationErrors
+> Task :ocr:compileDebugKotlin UP-TO-DATE
+> Task :ocr:javaPreCompileDebug UP-TO-DATE
+> Task :ocr:compileDebugJavaWithJavac NO-SOURCE
+> Task :ocr:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :app:mergeDebugShaders UP-TO-DATE
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :ocr:mergeDebugShaders UP-TO-DATE
+> Task :ocr:compileDebugShaders NO-SOURCE
+> Task :ocr:generateDebugAssets UP-TO-DATE
+> Task :ocr:packageDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :ocr:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :ocr:processDebugJavaRes UP-TO-DATE
+> Task :app:processDebugResources
+> Task :app:packageDebugUnitTestForUnitTest
+> Task :app:generateDebugUnitTestConfig
+> Task :app:compileDebugKotlin
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:1461:17 Variable 'session' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:2382:45 Parameter 'context' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:3994:44 'SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4582:38 Variable 'playbackTab' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4583:34 Variable 'stopTab' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4605:24 Unnecessary safe call on a non-null receiver of type TextView?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4613:20 Unnecessary safe call on a non-null receiver of type TextView?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:5204:44 'SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:5709:13 Variable 'view' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/MacroInputActivity.kt:27:40 'SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/walls/AutoWallsDevice.kt:138:9 Parameter 'observation' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:716:21 The value 'TraversalState.BOTTOM_CONFIRMED' assigned to 'var traversal: AutoWallsScanner.TraversalState defined in com.clahbot.walls.AutoWallsScanner.scanList' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:1017:39 Variable 'currentFrame' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/dashboard/DashboardAutoWalls2.kt:196:19 Unnecessary safe call on a non-null receiver of type AutoWallsScanReport
+
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:testDebugUnitTest
+
+BUILD SUCCESSFUL in 4m 30s
+45 actionable tasks: 14 executed, 31 up-to-date

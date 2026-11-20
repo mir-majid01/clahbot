@@ -1066,6 +1066,10 @@ class FloatingMenuService : Service() {
             haptic()
             startAutoWallsRun()
         }
+        view.findViewById<View>(R.id.btnOpenVillagePlanner).setOnClickListener {
+            haptic()
+            openVillagePlanner()
+        }
         // The trace status line is the ONLY normal diagnostic entry: a tap runs
         // the read-only scroll trace (movement, measured panel, dispatch result,
         // stop reason). The old "Diag 3 shots" button and "Save images" switch
@@ -1477,6 +1481,25 @@ class FloatingMenuService : Service() {
      * offer, and `allowWallTapping` stays off.
      */
     private fun startAutoWallsRun() = launchAutoWallsScan(runNow = true)
+
+    /**
+     * Opens the Village Planner from the floating controller (Agent 2).
+     * Launches MainActivity with an extra that opens the planner interface,
+     * preserving the active account in the shared VillageProfileRepository.
+     * Read-only: no wall taps, no upgrades, no confirmation gestures.
+     */
+    private fun openVillagePlanner() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("open_village_planner", true)
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Could not open Village Planner")
+            AppEventLog.log("auto-walls: village planner open failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
 
     private fun dragListener(
         params: WindowManager.LayoutParams,

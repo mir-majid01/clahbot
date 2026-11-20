@@ -1,0 +1,38 @@
+# Trail of Bits: differential-review Skill
+
+**Purpose**: Perform differential analysis of code changes between two commits, branches, or a commit and its parent. Used to identify what changed, assess risk, and surface design smells, coupling issues, and architectural risks — grounded in classic software engineering patterns.
+
+**Scope**: Read-only analysis; no file modifications, no history rewrites, no force-pushes.
+
+**Portable**: Single skill file, no framework dependencies. Can be invoked from any session with access to `git`.
+
+**Usage**:
+```
+differential-review <base> <head> --path <path-pattern>
+```
+- `<base>`: git ref (commit, branch, or tag) to compare from
+- `<head>`: git ref to compare against
+- `--path`: optional path filter (e.g., `app/`, `keystore/`)
+
+**Output**:
+- List of changed files with summary (additions/deletions)
+- Identified design smells, coupling issues, or architectural risks
+- Flagged patterns that match known anti-patterns (e.g., temporary fields, god objects, excessive coupling)
+- Recommendations for follow-up (lint, test, review)
+
+**Key bindings / Aliases**:
+- `trail-of-bits differential-review` — invoke from OpenCode session
+- Can be composed with `git log`, `git diff`, `ast-grep` for deeper analysis
+
+**Constraints**:
+- Read-only: never modifies working tree, commits, or remote refs
+- No history rewrite, no force-push
+- Designed for integration into PR review workflows, not autonomous rewrite
+
+**Example**:
+```
+differential-review origin/main HEAD -- app/build.gradle.kts
+```
+Would analyze what changed in `app/build.gradle.kts` between the branch head and origin/main, flagging any re-exposure of signing credentials, version bumps, or other risky changes.
+
+**Associated skills**: Works well with `ast-grep` for pattern-based analysis, and `brooks-lint`/`brooks-review` for architectural review grounded in classic engineering principles.

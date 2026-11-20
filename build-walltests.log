@@ -1,0 +1,117 @@
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:compileDebugAidl UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :ocr:preBuild UP-TO-DATE
+> Task :ocr:preDebugBuild UP-TO-DATE
+> Task :ocr:writeDebugAarMetadata UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResources UP-TO-DATE
+> Task :ocr:packageDebugResources UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:processDebugManifest UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :ocr:compileDebugLibraryResources UP-TO-DATE
+> Task :ocr:parseDebugLocalResources UP-TO-DATE
+> Task :ocr:generateDebugRFile UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :ocr:checkKotlinGradlePluginConfigurationErrors
+> Task :ocr:compileDebugKotlin UP-TO-DATE
+> Task :ocr:javaPreCompileDebug UP-TO-DATE
+> Task :ocr:compileDebugJavaWithJavac NO-SOURCE
+> Task :ocr:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE
+> Task :app:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:mergeDebugShaders UP-TO-DATE
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :ocr:mergeDebugShaders UP-TO-DATE
+> Task :ocr:compileDebugShaders NO-SOURCE
+> Task :ocr:generateDebugAssets UP-TO-DATE
+> Task :ocr:packageDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:packageDebugUnitTestForUnitTest
+> Task :app:generateDebugUnitTestConfig
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:processDebugUnitTestJavaRes UP-TO-DATE
+> Task :ocr:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :ocr:processDebugJavaRes UP-TO-DATE
+> Task :app:bundleDebugClassesToRuntimeJar
+
+> Task :app:testDebugUnitTest
+
+com.clahbot.walls.AutoWallsScannerTest > a capture that proves nothing is neither movement nor the bottom FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:756
+
+com.clahbot.walls.AutoWallsScannerTest > wall-free viewports do not stop the scan before the real bottom FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:399
+
+com.clahbot.walls.AutoWallsScannerTest > the bottom is declared when two scrolls stop moving the list FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:352
+
+com.clahbot.walls.AutoWallsScannerTest > a header miss after a scroll that did not move the list is a stop not an abort FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:523
+
+com.clahbot.walls.AutoWallsScannerTest > an unreadable duplicate followed by two unmoved lists still ends honestly FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:379
+
+com.clahbot.walls.AutoWallsScannerTest > a merged duplicate does not end the scan while the list provably moves FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:312
+
+com.clahbot.walls.AutoWallsScannerTest > a confident screen change aborts the traversal FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:794
+
+com.clahbot.walls.AutoWallsScannerTest > a wall-free top still scrolls towards the real bottom FAILED
+    java.lang.AssertionError at AutoWallsScannerTest.kt:201
+
+com.clahbot.walls.WallListTraversalTest > a wall title anchors the panel even when the header did not read FAILED
+    java.lang.AssertionError at WallListTraversalTest.kt:89
+
+com.clahbot.walls.WallMenuDecisionTest > C5 the header reader accepting decides with its detail FAILED
+    java.lang.AssertionError at WallMenuDecisionTest.kt:44
+
+com.clahbot.walls.WallMenuDecisionTest > C5 the wall-title fallback decides as the wall-menu source FAILED
+    java.lang.AssertionError at WallMenuDecisionTest.kt:77
+
+com.clahbot.walls.WallMenuScanTest > the anchored list still yields a usable signature FAILED
+    java.lang.AssertionError at WallMenuScanTest.kt:336
+
+com.clahbot.walls.WallMenuScanTest > a visible wall title anchors the list when the header is missed FAILED
+    java.lang.AssertionError at WallMenuScanTest.kt:277
+
+com.clahbot.walls.WallMenuScanTest > a wall title far down the list still anchors it FAILED
+    java.lang.AssertionError at WallMenuScanTest.kt:301
+
+488 tests completed, 14 failed
+
+> Task :app:testDebugUnitTest FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///C:/Users/HP/Desktop/clahBOT/app/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 57s
+45 actionable tasks: 6 executed, 39 up-to-date

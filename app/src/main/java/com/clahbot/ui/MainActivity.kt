@@ -76,6 +76,7 @@ import androidx.lifecycle.lifecycleScope
 import com.clahbot.BuildConfig
 import com.clahbot.R
 import com.clahbot.data.AttackRepository
+import com.clahbot.data.AppEventLog
 import com.clahbot.data.BotState
 import com.clahbot.data.CaptureSource
 import com.clahbot.data.MacroShare
@@ -128,6 +129,8 @@ import com.clahbot.ui.theme.ReadyGreen
 import com.clahbot.ui.theme.RecordRed
 import com.clahbot.ui.theme.SurfaceRaised
 import com.clahbot.ui.theme.TextMuted
+import com.clahbot.ui.villageplanner.VillagePlannerScreen
+import com.clahbot.ui.villageplanner.VillagePlannerViewModel
 import com.clahbot.util.PermissionHelper
 import com.clahbot.util.Plural
 import kotlinx.coroutines.Dispatchers
@@ -164,25 +167,39 @@ class MainActivity : ComponentActivity() {
             com.clahbot.update.UpdateNotifier.checkAndNotify(this@MainActivity)
         }
         val startWithHistory = intent?.getBooleanExtra(EXTRA_OPEN_HISTORY, false) == true
+        val startWithPlanner = intent?.getBooleanExtra(EXTRA_OPEN_VILLAGE_PLANNER, false) == true
 
         setContent {
             val settings by SettingsStore.get(this).settings.collectAsState()
             val historyRequest by historyRequests.collectAsState()
             val permissionsTick by permissionRefresh.collectAsState()
             AutoClashTheme(settings.theme) {
-                DashboardScreen(
-                    viewModel = viewModel,
-                    startWithHistory = startWithHistory,
-                    historyRequest = historyRequest,
-                    permissionRefresh = permissionsTick,
-                    onStartController = { startController() },
-                    onPlayMacro = { macro -> playMacro(macro) },
-                    onShareMacro = { macro -> shareMacro(macro) },
-                    onOpenSettings = {
-                        startActivity(Intent(this, SettingsActivity::class.java))
-                    },
-                    onRequestNotificationPermission = { requestNotificationsIfNeeded() }
-                )
+                if (startWithPlanner) {
+                    VillagePlannerScreen(
+                        viewModel = VillagePlannerViewModel(application),
+                        onClose = { finish() },
+                        onPublishScan = { reportJson ->
+                            // Publication entry point: the controller passes the
+                            // completed scan report JSON here; the planner applies
+                            // it to the active profile (Agent 1 → Agent 2).
+                            AppEventLog.log("village-planner: scan published ($reportJson)")
+                        }
+                    )
+                } else {
+                    DashboardScreen(
+                        viewModel = viewModel,
+                        startWithHistory = startWithHistory,
+                        historyRequest = historyRequest,
+                        permissionRefresh = permissionsTick,
+                        onStartController = { startController() },
+                        onPlayMacro = { macro -> playMacro(macro) },
+                        onShareMacro = { macro -> shareMacro(macro) },
+                        onOpenSettings = {
+                            startActivity(Intent(this, SettingsActivity::class.java))
+                        },
+                        onRequestNotificationPermission = { requestNotificationsIfNeeded() }
+                    )
+                }
             }
         }
     }
@@ -192,6 +209,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_HISTORY, false)) {
             historyRequests.value++
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_VILLAGE_PLANNER, false)) {
+            recreate()
         }
     }
 
@@ -271,6 +291,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_HISTORY = "open_history"
+        const val EXTRA_OPEN_VILLAGE_PLANNER = "open_village_planner"
     }
 }
 

@@ -1,0 +1,45 @@
+# AutoClash: adb-device Skill
+
+**Purpose**: Lightweight ADB integration for device connection, APK installation, logcat capture, screenshot capture, and crash diagnosis. Portable — uses the ADB binary already present on the system, no heavyweight Android framework required.
+
+**Scope**: ADB workflow for debugging and diagnosing the installed AutoClash sideloaded app.
+
+**Prerequisites**:
+- `adb.exe` at `C:\Users\HP\AppData\Local\Android\Sdk\platform-tools\adb.exe`
+- A physical ARM64 device connected via USB (or emulator)
+- USB debugging enabled on the device
+
+**Portable**: Single skill file. No OpenCode framework, no agent orchestration, no MCP server required.
+
+**Commands this skill enables** (invoked externally via ADB, not from within this skill file itself):
+
+| Command | Purpose |
+|---|---|
+| `adb devices` | List attached devices |
+| `adb install <apk>` | Install an APK |
+| `adb shell pm list packages` | List installed packages |
+| `adb shell pm path <package>` | Find APK path |
+| `adb logcat *:s:Default:V` | Capture logcat |
+| `adb shell screencap -p /sdcard/screenshot.png` | Take screenshot |
+| `adb pull /sdcard/screenshot.png` | Pull screenshot to host |
+| `adb shell cat /data/anr/traces.txt` | Get crash traces |
+
+**Usage in workflow**:
+1. Verify device is attached: `adb devices`
+2. Check installed AutoClash package: `adb shell pm list packages | grep auto`
+3. Capture current state logcat: `adb logcat -d > auto_clahbot.logcat`
+4. If crash: `adb shell cat /data/anr/traces.txt > traces.txt`
+5. Take screenshot: `adb shell screencap -p /sdcard/screenshot.png && adb pull /sdcard/screenshot.png`
+
+**Constraints**:
+- No installs during reconciliation phase (read-only)
+- ADB may return empty if no device attached (as noted in audit: `adb devices` was empty at audit time)
+- Described for P1 workflow execution, not active during reconciliation
+- Does not modify git history, project files, or remote references
+
+**Integration**:
+- Can be invoked from any OpenCode session with ADB on PATH
+- Outputs are plain text/logcat/screenshot files; no database or framework state
+- P1 lightweight: part of the "four project-specific skills" package
+
+**Note**: During the prior audit, `adb devices` was empty — no device was attached at that time. This skill is documented for when a device becomes available in P1 execution.

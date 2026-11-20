@@ -948,6 +948,21 @@
                         android:textColor="#FFFFFF"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnOpenVillagePlanner"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#7C3AED"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="Village Planner"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <TextView

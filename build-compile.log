@@ -1,0 +1,61 @@
+Starting a Gradle Daemon, 9 busy and 1 incompatible Daemons could not be reused, use --status for details
+Warning: SDK processing. This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:compileDebugAidl UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :ocr:preBuild UP-TO-DATE
+> Task :ocr:preDebugBuild UP-TO-DATE
+> Task :ocr:writeDebugAarMetadata UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResources UP-TO-DATE
+> Task :ocr:packageDebugResources UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:processDebugManifest UP-TO-DATE
+> Task :app:mergeDebugResources
+> Task :app:parseDebugLocalResources
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :ocr:compileDebugLibraryResources UP-TO-DATE
+> Task :ocr:parseDebugLocalResources UP-TO-DATE
+> Task :ocr:generateDebugRFile UP-TO-DATE
+> Task :ocr:checkKotlinGradlePluginConfigurationErrors
+> Task :ocr:compileDebugKotlin UP-TO-DATE
+> Task :ocr:javaPreCompileDebug UP-TO-DATE
+> Task :ocr:compileDebugJavaWithJavac NO-SOURCE
+> Task :ocr:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:processDebugResources
+> Task :app:compileDebugKotlin
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/gesture/GestureAuthority.kt:553:17 'when' is exhaustive so 'else' is redundant here
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:1436:17 Variable 'session' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:2357:45 Parameter 'context' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:3969:44 'SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4557:38 Variable 'playbackTab' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4558:34 Variable 'stopTab' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4580:24 Unnecessary safe call on a non-null receiver of type TextView?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:4588:20 Unnecessary safe call on a non-null receiver of type TextView?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:5179:44 'SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/service/FloatingMenuService.kt:5684:13 Variable 'view' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/walls/AutoWallsDevice.kt:124:9 Parameter 'observation' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:927:39 Variable 'currentFrame' initializer is redundant
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/MainActivity.kt:327:9 Variable 'dashboardSettings' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/MainActivity.kt:617:56 Unnecessary safe call on a non-null receiver of type File?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/MainActivity.kt:654:52 Unnecessary safe call on a non-null receiver of type File?
+w: file:///C:/Users/HP/Desktop/clahBOT/app/src/main/java/com/clahbot/ui/dashboard/DashboardAutoWalls2.kt:196:19 Unnecessary safe call on a non-null receiver of type AutoWallsScanReport
+
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:compileDebugUnitTestKotlin
+
+BUILD SUCCESSFUL in 3m 29s
+32 actionable tasks: 10 executed, 22 up-to-date

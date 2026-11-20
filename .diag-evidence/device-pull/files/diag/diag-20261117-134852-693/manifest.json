@@ -1,0 +1,1876 @@
+{
+  "finishedAtMillis": 1794903536278,
+  "id": "diag-20261117-134852-693",
+  "imagesEnabled": true,
+  "notes": [],
+  "observations": [
+    {
+      "capturedAtMillis": 1794903533304,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropFile": "face-1-0.jpg",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(1957,1148)-(2005,1171)",
+            "goblinScore": 0.46731067,
+            "labScore": 0.16673122,
+            "margin": 0.06699231,
+            "normalScore": 0.40031835
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2187,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/2",
+            "cropFile": "face-1-1.jpg",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(2143,1148)-(2187,1171)",
+            "goblinScore": 0.42518392,
+            "labScore": 0.1946636,
+            "margin": 0.10768098,
+            "normalScore": 0.31750295
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/2",
+          "second": 2
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2507,
+            "right": 2554,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "0/1",
+            "cropFile": "face-1-2.jpg",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-10 dy\u003d10 badge\u003d(2507,1148)-(2554,1171)",
+            "goblinScore": 0.47355828,
+            "labScore": 0.052879483,
+            "margin": 0.15647876,
+            "normalScore": 0.3170795
+          },
+          "first": 0,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "0/1",
+          "second": 1
+        }
+      ],
+      "images": [
+        {
+          "bytes": 284876,
+          "height": 576,
+          "name": "frame-1.jpg",
+          "region": "frame-1",
+          "width": 1280
+        },
+        {
+          "bytes": 3051,
+          "height": 78,
+          "name": "face-1-0.jpg",
+          "region": "face-1-0",
+          "width": 90
+        },
+        {
+          "bytes": 2990,
+          "height": 78,
+          "name": "face-1-1.jpg",
+          "region": "face-1-1",
+          "width": 90
+        },
+        {
+          "bytes": 2729,
+          "height": 78,
+          "name": "face-1-2.jpg",
+          "region": "face-1-2",
+          "width": 90
+        },
+        {
+          "bytes": 52093,
+          "height": 392,
+          "name": "strip-1.jpg",
+          "region": "strip-1",
+          "width": 816
+        },
+        {
+          "bytes": 382533,
+          "height": 1224,
+          "name": "panel-1.jpg",
+          "region": "panel-1",
+          "width": 1224
+        }
+      ],
+      "index": 1,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "matched at y\u003d32..65 from [BuildiNgs HeROes | X | 2847 743 | 7 000 O00 | 11 | 2699380 | NEW | 22 | 4d 6H | HiddeN Tesla X5 | 1d 22H | 95 403]",
+        "headerDetected": true,
+        "listBottom": 1224,
+        "listSignature": [
+          "collect",
+          "22",
+          "1d22h",
+          "new",
+          "2699380",
+          "brew",
+          "95403",
+          "7669",
+          "d19h",
+          "6him",
+          "available",
+          "11",
+          "15",
+          "16",
+          "11",
+          "10",
+          "5",
+          "11",
+          "16",
+          "hiddenteslax5",
+          "mortarx4",
+          "seekingairmine",
+          "springtrapx2",
+          "giantbombx5",
+          "seekingairminex7",
+          "airbomb",
+          "12",
+          "7000o00",
+          "4d6h",
+          "7000o00",
+          "7000000",
+          "3d",
+          "2d",
+          "6000000",
+          "s5000o0o",
+          "2d",
+          "5000000o",
+          "2d",
+          "5000oo0o",
+          "01"
+        ],
+        "listTop": 65,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "scanEnabled": true,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 386,
+            "left": 450,
+            "right": 525,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 200,
+            "left": 659,
+            "right": 670,
+            "top": 188
+          },
+          "normalized": "22",
+          "text": "22"
+        },
+        {
+          "box": {
+            "bottom": 228,
+            "left": 637,
+            "right": 681,
+            "top": 216
+          },
+          "normalized": "1d22h",
+          "text": "1d 22H"
+        },
+        {
+          "box": {
+            "bottom": 173,
+            "left": 716,
+            "right": 762,
+            "top": 152
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 85,
+            "left": 1593,
+            "right": 1786,
+            "top": 45
+          },
+          "normalized": "2847743",
+          "text": "2847 743"
+        },
+        {
+          "box": {
+            "bottom": 165,
+            "left": 1608,
+            "right": 1778,
+            "top": 127
+          },
+          "normalized": "2699380",
+          "text": "2699380"
+        },
+        {
+          "box": {
+            "bottom": 1063,
+            "left": 1584,
+            "right": 1636,
+            "top": 1039
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 247,
+            "left": 1670,
+            "right": 1786,
+            "top": 213
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 329,
+            "left": 1681,
+            "right": 1780,
+            "top": 297
+          },
+          "normalized": "7669",
+          "text": "7669"
+        },
+        {
+          "box": {
+            "bottom": 362,
+            "left": 1762,
+            "right": 1790,
+            "top": 349
+          },
+          "normalized": "d19h",
+          "text": "d19H"
+        },
+        {
+          "box": {
+            "bottom": 419,
+            "left": 1677,
+            "right": 1776,
+            "top": 389
+          },
+          "normalized": "6him",
+          "text": "6H IM"
+        },
+        {
+          "box": {
+            "bottom": 603,
+            "left": 1655,
+            "right": 1767,
+            "top": 580
+          },
+          "normalized": "available",
+          "text": "Available"
+        },
+        {
+          "box": {
+            "bottom": 150,
+            "left": 1926,
+            "right": 1935,
+            "top": 139
+          },
+          "normalized": "11",
+          "text": "11"
+        },
+        {
+          "box": {
+            "bottom": 270,
+            "left": 1923,
+            "right": 1937,
+            "top": 260
+          },
+          "normalized": "15",
+          "text": "15"
+        },
+        {
+          "box": {
+            "bottom": 393,
+            "left": 1923,
+            "right": 1935,
+            "top": 380
+          },
+          "normalized": "16",
+          "text": "16"
+        },
+        {
+          "box": {
+            "bottom": 636,
+            "left": 1925,
+            "right": 1935,
+            "top": 624
+          },
+          "normalized": "11",
+          "text": "11"
+        },
+        {
+          "box": {
+            "bottom": 757,
+            "left": 1922,
+            "right": 1939,
+            "top": 744
+          },
+          "normalized": "10",
+          "text": "10"
+        },
+        {
+          "box": {
+            "bottom": 879,
+            "left": 1925,
+            "right": 1935,
+            "top": 867
+          },
+          "normalized": "5",
+          "text": "5"
+        },
+        {
+          "box": {
+            "bottom": 1000,
+            "left": 1926,
+            "right": 1935,
+            "top": 988
+          },
+          "normalized": "11",
+          "text": "11"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "normalized": "16",
+          "text": "1/6"
+        },
+        {
+          "box": {
+            "bottom": 65,
+            "left": 2089,
+            "right": 2420,
+            "top": 32
+          },
+          "normalized": "buildingsheroes",
+          "text": "BuildiNgs HeROes"
+        },
+        {
+          "box": {
+            "bottom": 229,
+            "left": 2018,
+            "right": 2298,
+            "top": 201
+          },
+          "normalized": "hiddenteslax5",
+          "text": "HiddeN Tesla X5"
+        },
+        {
+          "box": {
+            "bottom": 349,
+            "left": 2018,
+            "right": 2213,
+            "top": 325
+          },
+          "normalized": "mortarx4",
+          "text": "MORtaR X4"
+        },
+        {
+          "box": {
+            "bottom": 475,
+            "left": 2018,
+            "right": 2313,
+            "top": 447
+          },
+          "normalized": "seekingairmine",
+          "text": "Seeking Air Mine"
+        },
+        {
+          "box": {
+            "bottom": 597,
+            "left": 2018,
+            "right": 2287,
+            "top": 564
+          },
+          "normalized": "springtrapx2",
+          "text": "SpRİNg TRap x2"
+        },
+        {
+          "box": {
+            "bottom": 714,
+            "left": 2019,
+            "right": 2278,
+            "top": 689
+          },
+          "normalized": "giantbombx5",
+          "text": "GiaNt BoMb x5"
+        },
+        {
+          "box": {
+            "bottom": 840,
+            "left": 2018,
+            "right": 2373,
+            "top": 810
+          },
+          "normalized": "seekingairminex7",
+          "text": "Seeking AiR MiNe x7"
+        },
+        {
+          "box": {
+            "bottom": 957,
+            "left": 2017,
+            "right": 2176,
+            "top": 929
+          },
+          "normalized": "airbomb",
+          "text": "AiR BoMb"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2187,
+            "top": 1148
+          },
+          "normalized": "12",
+          "text": "1/2"
+        },
+        {
+          "box": {
+            "bottom": 149,
+            "left": 2377,
+            "right": 2569,
+            "top": 115
+          },
+          "normalized": "7000o00",
+          "text": "7 000 O00"
+        },
+        {
+          "box": {
+            "bottom": 227,
+            "left": 2490,
+            "right": 2562,
+            "top": 198
+          },
+          "normalized": "4d6h",
+          "text": "4d 6H"
+        },
+        {
+          "box": {
+            "bottom": 272,
+            "left": 2377,
+            "right": 2568,
+            "top": 234
+          },
+          "normalized": "7000o00",
+          "text": "7 000 O00"
+        },
+        {
+          "box": {
+            "bottom": 395,
+            "left": 2398,
+            "right": 2562,
+            "top": 357
+          },
+          "normalized": "7000000",
+          "text": "7 000 000"
+        },
+        {
+          "box": {
+            "bottom": 466,
+            "left": 2527,
+            "right": 2558,
+            "top": 446
+          },
+          "normalized": "3d",
+          "text": "3d"
+        },
+        {
+          "box": {
+            "bottom": 587,
+            "left": 2527,
+            "right": 2558,
+            "top": 567
+          },
+          "normalized": "2d",
+          "text": "2d"
+        },
+        {
+          "box": {
+            "bottom": 66,
+            "left": 2563,
+            "right": 2596,
+            "top": 30
+          },
+          "normalized": "x",
+          "text": "X"
+        },
+        {
+          "box": {
+            "bottom": 636,
+            "left": 2374,
+            "right": 2569,
+            "top": 597
+          },
+          "normalized": "6000000",
+          "text": "6 000 000"
+        },
+        {
+          "box": {
+            "bottom": 756,
+            "left": 2381,
+            "right": 2596,
+            "top": 724
+          },
+          "normalized": "s5000o0o",
+          "text": "S 500 0O0O"
+        },
+        {
+          "box": {
+            "bottom": 830,
+            "left": 2527,
+            "right": 2558,
+            "top": 810
+          },
+          "normalized": "2d",
+          "text": "2d"
+        },
+        {
+          "box": {
+            "bottom": 879,
+            "left": 2377,
+            "right": 2594,
+            "top": 846
+          },
+          "normalized": "5000000o",
+          "text": "5 000 000O"
+        },
+        {
+          "box": {
+            "bottom": 951,
+            "left": 2527,
+            "right": 2558,
+            "top": 931
+          },
+          "normalized": "2d",
+          "text": "2d"
+        },
+        {
+          "box": {
+            "bottom": 1001,
+            "left": 2377,
+            "right": 2598,
+            "top": 967
+          },
+          "normalized": "5000oo0o",
+          "text": "5 000 OO0 O"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2507,
+            "right": 2554,
+            "top": 1148
+          },
+          "normalized": "01",
+          "text": "0/1"
+        }
+      ],
+      "productionBuilderReading": "builders uncertain | status\u003dUNCERTAIN free\u003dnull total\u003dnull busy\u003dnull goblin\u003dfalse/false face\u003dnull confidence\u003d0.3",
+      "screenState": {
+        "closeButton": {
+          "bottom": 136,
+          "left": 238,
+          "right": 272,
+          "top": 99
+        },
+        "confidence": 0.5,
+        "contributing": [
+          "closeButton:(238,99)-(272,136)",
+          "upgradePanel:buildingsheroes x1",
+          "keyword:build x1",
+          "state:UPGRADE_PANEL"
+        ],
+        "meanSaturation": 0.4888779,
+        "meanValue": 0.5499466,
+        "state": "UPGRADE_PANEL"
+      },
+      "success": true
+    },
+    {
+      "capturedAtMillis": 1794903534543,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropFile": "face-2-0.jpg",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(1957,1148)-(2005,1171)",
+            "goblinScore": 0.46731067,
+            "labScore": 0.16673122,
+            "margin": 0.06699231,
+            "normalScore": 0.40031835
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2188,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/2",
+            "cropFile": "face-2-1.jpg",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(2143,1148)-(2188,1171)",
+            "goblinScore": 0.42518392,
+            "labScore": 0.1946636,
+            "margin": 0.10768098,
+            "normalScore": 0.31750295
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/2",
+          "second": 2
+        }
+      ],
+      "images": [
+        {
+          "bytes": 286871,
+          "height": 576,
+          "name": "frame-2.jpg",
+          "region": "frame-2",
+          "width": 1280
+        },
+        {
+          "bytes": 3051,
+          "height": 78,
+          "name": "face-2-0.jpg",
+          "region": "face-2-0",
+          "width": 90
+        },
+        {
+          "bytes": 2990,
+          "height": 78,
+          "name": "face-2-1.jpg",
+          "region": "face-2-1",
+          "width": 90
+        },
+        {
+          "bytes": 54392,
+          "height": 392,
+          "name": "strip-2.jpg",
+          "region": "strip-2",
+          "width": 816
+        },
+        {
+          "bytes": 389372,
+          "height": 1224,
+          "name": "panel-2.jpg",
+          "region": "panel-2",
+          "width": 1224
+        }
+      ],
+      "index": 2,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "matched at y\u003d35..65 from [X | Buildings € HeRoes | 2847 743 | 5 500 O00 | 17 | 2699380 | NEW | 22 | Sd 12H | AiR Defense x 3 | 95 403 | 8 500 O00]",
+        "headerDetected": true,
+        "listBottom": 1224,
+        "listSignature": [
+          "collect",
+          "22",
+          "new",
+          "2699380",
+          "brew",
+          "95403",
+          "7669",
+          "d9h",
+          "ghtm",
+          "available",
+          "17",
+          "14",
+          "16",
+          "11",
+          "15",
+          "6",
+          "16",
+          "airdefensex3",
+          "wizardtowerx5",
+          "buildershutxs",
+          "bombtowerx2",
+          "hiddeteslaxs",
+          "mortarx4",
+          "seekingairmine",
+          "12",
+          "5500o00",
+          "sd12h",
+          "8500o00",
+          "8000o00",
+          "4d12h",
+          "7000000",
+          "700000",
+          "4dgh",
+          "7000o00",
+          "4d",
+          "7000o00",
+          "3d"
+        ],
+        "listTop": 65,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "scanEnabled": true,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 387,
+            "left": 450,
+            "right": 527,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 200,
+            "left": 660,
+            "right": 671,
+            "top": 188
+          },
+          "normalized": "22",
+          "text": "22"
+        },
+        {
+          "box": {
+            "bottom": 173,
+            "left": 716,
+            "right": 762,
+            "top": 152
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 85,
+            "left": 1607,
+            "right": 1778,
+            "top": 44
+          },
+          "normalized": "2847743",
+          "text": "2847 743"
+        },
+        {
+          "box": {
+            "bottom": 161,
+            "left": 1596,
+            "right": 1775,
+            "top": 127
+          },
+          "normalized": "2699380",
+          "text": "2699380"
+        },
+        {
+          "box": {
+            "bottom": 1058,
+            "left": 1568,
+            "right": 1630,
+            "top": 1041
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 247,
+            "left": 1670,
+            "right": 1786,
+            "top": 213
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 332,
+            "left": 1684,
+            "right": 1779,
+            "top": 297
+          },
+          "normalized": "7669",
+          "text": "7669"
+        },
+        {
+          "box": {
+            "bottom": 362,
+            "left": 1758,
+            "right": 1790,
+            "top": 349
+          },
+          "normalized": "d9h",
+          "text": "d9H"
+        },
+        {
+          "box": {
+            "bottom": 418,
+            "left": 1677,
+            "right": 1781,
+            "top": 388
+          },
+          "normalized": "ghtm",
+          "text": "GH TM"
+        },
+        {
+          "box": {
+            "bottom": 603,
+            "left": 1655,
+            "right": 1767,
+            "top": 580
+          },
+          "normalized": "available",
+          "text": "Available"
+        },
+        {
+          "box": {
+            "bottom": 146,
+            "left": 1923,
+            "right": 1937,
+            "top": 135
+          },
+          "normalized": "17",
+          "text": "17"
+        },
+        {
+          "box": {
+            "bottom": 268,
+            "left": 1922,
+            "right": 1937,
+            "top": 257
+          },
+          "normalized": "14",
+          "text": "14"
+        },
+        {
+          "box": {
+            "bottom": 390,
+            "left": 1923,
+            "right": 1938,
+            "top": 377
+          },
+          "normalized": "16",
+          "text": "16"
+        },
+        {
+          "box": {
+            "bottom": 633,
+            "left": 1925,
+            "right": 1935,
+            "top": 621
+          },
+          "normalized": "11",
+          "text": "11"
+        },
+        {
+          "box": {
+            "bottom": 754,
+            "left": 1922,
+            "right": 1938,
+            "top": 742
+          },
+          "normalized": "15",
+          "text": "15"
+        },
+        {
+          "box": {
+            "bottom": 997,
+            "left": 1925,
+            "right": 1935,
+            "top": 984
+          },
+          "normalized": "6",
+          "text": "6"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "normalized": "16",
+          "text": "1/6"
+        },
+        {
+          "box": {
+            "bottom": 65,
+            "left": 2090,
+            "right": 2421,
+            "top": 35
+          },
+          "normalized": "buildingsheroes",
+          "text": "Buildings € HeRoes"
+        },
+        {
+          "box": {
+            "bottom": 225,
+            "left": 2017,
+            "right": 2293,
+            "top": 200
+          },
+          "normalized": "airdefensex3",
+          "text": "AiR Defense x 3"
+        },
+        {
+          "box": {
+            "bottom": 347,
+            "left": 2017,
+            "right": 2323,
+            "top": 318
+          },
+          "normalized": "wizardtowerx5",
+          "text": "WizaRd ToweR x5"
+        },
+        {
+          "box": {
+            "bottom": 473,
+            "left": 2018,
+            "right": 2321,
+            "top": 439
+          },
+          "normalized": "buildershutxs",
+          "text": "BuildeR\u0027S Hut xS"
+        },
+        {
+          "box": {
+            "bottom": 596,
+            "left": 2018,
+            "right": 2308,
+            "top": 563
+          },
+          "normalized": "bombtowerx2",
+          "text": "BoMb TOWeR X2"
+        },
+        {
+          "box": {
+            "bottom": 711,
+            "left": 2018,
+            "right": 2301,
+            "top": 685
+          },
+          "normalized": "hiddeteslaxs",
+          "text": "Hidde Tesla xS"
+        },
+        {
+          "box": {
+            "bottom": 831,
+            "left": 2018,
+            "right": 2210,
+            "top": 807
+          },
+          "normalized": "mortarx4",
+          "text": "MORtaR x4"
+        },
+        {
+          "box": {
+            "bottom": 957,
+            "left": 2018,
+            "right": 2313,
+            "top": 929
+          },
+          "normalized": "seekingairmine",
+          "text": "SeekiNg AiR MiNe"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2188,
+            "top": 1148
+          },
+          "normalized": "12",
+          "text": "1/2"
+        },
+        {
+          "box": {
+            "bottom": 145,
+            "left": 2381,
+            "right": 2562,
+            "top": 115
+          },
+          "normalized": "5500o00",
+          "text": "5 500 O00"
+        },
+        {
+          "box": {
+            "bottom": 226,
+            "left": 2487,
+            "right": 2561,
+            "top": 195
+          },
+          "normalized": "sd12h",
+          "text": "Sd 12H"
+        },
+        {
+          "box": {
+            "bottom": 267,
+            "left": 2378,
+            "right": 2595,
+            "top": 236
+          },
+          "normalized": "8500o00",
+          "text": "8 500 O00"
+        },
+        {
+          "box": {
+            "bottom": 66,
+            "left": 2563,
+            "right": 2596,
+            "top": 30
+          },
+          "normalized": "x",
+          "text": "X"
+        },
+        {
+          "box": {
+            "bottom": 389,
+            "left": 2373,
+            "right": 2561,
+            "top": 355
+          },
+          "normalized": "8000o00",
+          "text": "8 000 O00"
+        },
+        {
+          "box": {
+            "bottom": 469,
+            "left": 2487,
+            "right": 2562,
+            "top": 439
+          },
+          "normalized": "4d12h",
+          "text": "4d 12H"
+        },
+        {
+          "box": {
+            "bottom": 511,
+            "left": 2378,
+            "right": 2570,
+            "top": 475
+          },
+          "normalized": "7000000",
+          "text": "7 000 000"
+        },
+        {
+          "box": {
+            "bottom": 632,
+            "left": 2378,
+            "right": 2568,
+            "top": 597
+          },
+          "normalized": "700000",
+          "text": "7 000 00"
+        },
+        {
+          "box": {
+            "bottom": 709,
+            "left": 2490,
+            "right": 2562,
+            "top": 683
+          },
+          "normalized": "4dgh",
+          "text": "4d GH"
+        },
+        {
+          "box": {
+            "bottom": 753,
+            "left": 2377,
+            "right": 2561,
+            "top": 717
+          },
+          "normalized": "7000o00",
+          "text": "7 000 o00"
+        },
+        {
+          "box": {
+            "bottom": 827,
+            "left": 2523,
+            "right": 2558,
+            "top": 807
+          },
+          "normalized": "4d",
+          "text": "4d"
+        },
+        {
+          "box": {
+            "bottom": 873,
+            "left": 2377,
+            "right": 2567,
+            "top": 841
+          },
+          "normalized": "7000o00",
+          "text": "7 000O00"
+        },
+        {
+          "box": {
+            "bottom": 948,
+            "left": 2527,
+            "right": 2558,
+            "top": 928
+          },
+          "normalized": "3d",
+          "text": "3d"
+        }
+      ],
+      "productionBuilderReading": "builders uncertain | status\u003dUNCERTAIN free\u003dnull total\u003dnull busy\u003dnull goblin\u003dfalse/false face\u003dnull confidence\u003d0.3",
+      "screenState": {
+        "closeButton": {
+          "bottom": 136,
+          "left": 238,
+          "right": 272,
+          "top": 99
+        },
+        "confidence": 0.5,
+        "contributing": [
+          "closeButton:(238,99)-(272,136)",
+          "upgradePanel:buildingsheroes x1",
+          "keyword:build x2",
+          "state:UPGRADE_PANEL"
+        ],
+        "meanSaturation": 0.49095264,
+        "meanValue": 0.55031264,
+        "state": "UPGRADE_PANEL"
+      },
+      "success": true
+    },
+    {
+      "capturedAtMillis": 1794903535712,
+      "coordinateSpace": {
+        "bitmapHeight": 1224,
+        "bitmapWidth": 2720,
+        "captureMethod": "window-screenshot",
+        "densityDpi": 480,
+        "displayHeight": 1177,
+        "displayRotation": 1,
+        "displayWidth": 2603,
+        "orientation": "landscape",
+        "physicalHeight": 2720,
+        "physicalWidth": 1224,
+        "windowBounds": {
+          "bottom": 1224,
+          "left": 0,
+          "right": 2720,
+          "top": 0
+        }
+      },
+      "foregroundPackage": "com.supercell.clashofclans",
+      "fractions": [
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/6",
+            "cropUnavailableReason": "face crop unavailable (outside the frame or over the storage budget)",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(1957,1148)-(2005,1171)",
+            "goblinScore": 0.46731067,
+            "labScore": 0.16673122,
+            "margin": 0.06699231,
+            "normalScore": 0.40031835
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/6",
+          "second": 6
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2187,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "1/2",
+            "cropUnavailableReason": "face crop unavailable (outside the frame or over the storage budget)",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-2 dy\u003d0 badge\u003d(2143,1148)-(2187,1171)",
+            "goblinScore": 0.42518392,
+            "labScore": 0.1946636,
+            "margin": 0.10768098,
+            "normalScore": 0.31750295
+          },
+          "first": 1,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "1/2",
+          "second": 2
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2507,
+            "right": 2554,
+            "top": 1148
+          },
+          "face": {
+            "badgeLabel": "0/1",
+            "cropUnavailableReason": "face crop unavailable (outside the frame or over the storage budget)",
+            "decisive": false,
+            "geometry": "side\u003d25px scaleOf\u003d0.83 dx\u003d-10 dy\u003d10 badge\u003d(2507,1148)-(2554,1171)",
+            "goblinScore": 0.47355828,
+            "labScore": 0.052879483,
+            "margin": 0.15647876,
+            "normalScore": 0.3170795
+          },
+          "first": 0,
+          "inBuilderStrip": true,
+          "inStripRegion": true,
+          "rawText": "0/1",
+          "second": 1
+        }
+      ],
+      "images": [
+        {
+          "bytes": 286343,
+          "height": 576,
+          "name": "frame-3.jpg",
+          "region": "frame-3",
+          "width": 1280
+        }
+      ],
+      "index": 3,
+      "listPanel": {
+        "anchors": [],
+        "headerDetail": "X | Buildigs HeROes | 2847 743 | UUUy UUUO | 2699380 | NEW | 22 | 30M Os | BoMb | 95 403 | 40 O0O | 7 669",
+        "headerDetected": false,
+        "listBottom": 0,
+        "listSignature": [
+          "collect",
+          "22",
+          "new",
+          "40",
+          "2847743",
+          "2699380",
+          "brew",
+          "95403",
+          "7669",
+          "6him",
+          "available",
+          "17",
+          "16",
+          "11",
+          "16",
+          "buildigsheroes",
+          "bomb",
+          "elixircollectorx7",
+          "elixirstoragex4",
+          "airdefensex3",
+          "wizardtowerk5",
+          "buildershutx5",
+          "bombtowerx2",
+          "12",
+          "uuuyuuuo",
+          "30mos",
+          "40o0o",
+          "2d",
+          "x",
+          "420000o",
+          "4d",
+          "s5000o0",
+          "5d12h",
+          "8500o00",
+          "4d12h",
+          "8000o00",
+          "4d12h",
+          "7000o00o",
+          "7000o00",
+          "01"
+        ],
+        "listTop": 0,
+        "panelStartDisplay": {
+          "x": 1496,
+          "y": 0
+        },
+        "panelStartXFraction": 0.550000011920929,
+        "reason": "Buildings \u0026 Heroes list not detected - open the wall list, then tap Scan screen again",
+        "scanEnabled": false,
+        "stripRegion": {
+          "bottom": 1224,
+          "left": 1904,
+          "right": 2720,
+          "top": 832
+        },
+        "swipeFromYFraction": 0.6800000071525574,
+        "swipeStartBitmap": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeStartDisplay": {
+          "x": 2121,
+          "y": 832
+        },
+        "swipeToYFraction": 0.3799999952316284,
+        "swipeXFraction": 0.7799999713897705
+      },
+      "notes": [
+        "face-0 image skipped: over the session storage budget",
+        "face-1 image skipped: over the session storage budget",
+        "face-2 image skipped: over the session storage budget",
+        "builder-strip image skipped: over the session storage budget",
+        "list-panel image skipped: over the session storage budget"
+      ],
+      "ocrLines": [
+        {
+          "box": {
+            "bottom": 386,
+            "left": 458,
+            "right": 525,
+            "top": 369
+          },
+          "normalized": "collect",
+          "text": "Collect"
+        },
+        {
+          "box": {
+            "bottom": 200,
+            "left": 660,
+            "right": 671,
+            "top": 188
+          },
+          "normalized": "22",
+          "text": "22"
+        },
+        {
+          "box": {
+            "bottom": 175,
+            "left": 716,
+            "right": 762,
+            "top": 154
+          },
+          "normalized": "new",
+          "text": "NEW"
+        },
+        {
+          "box": {
+            "bottom": 483,
+            "left": 1307,
+            "right": 1323,
+            "top": 474
+          },
+          "normalized": "40",
+          "text": "40"
+        },
+        {
+          "box": {
+            "bottom": 85,
+            "left": 1592,
+            "right": 1786,
+            "top": 45
+          },
+          "normalized": "2847743",
+          "text": "2847 743"
+        },
+        {
+          "box": {
+            "bottom": 161,
+            "left": 1596,
+            "right": 1775,
+            "top": 127
+          },
+          "normalized": "2699380",
+          "text": "2699380"
+        },
+        {
+          "box": {
+            "bottom": 1061,
+            "left": 1589,
+            "right": 1632,
+            "top": 1039
+          },
+          "normalized": "brew",
+          "text": "Brew"
+        },
+        {
+          "box": {
+            "bottom": 247,
+            "left": 1670,
+            "right": 1786,
+            "top": 213
+          },
+          "normalized": "95403",
+          "text": "95 403"
+        },
+        {
+          "box": {
+            "bottom": 330,
+            "left": 1677,
+            "right": 1774,
+            "top": 298
+          },
+          "normalized": "7669",
+          "text": "7 669"
+        },
+        {
+          "box": {
+            "bottom": 419,
+            "left": 1677,
+            "right": 1776,
+            "top": 389
+          },
+          "normalized": "6him",
+          "text": "6H IM"
+        },
+        {
+          "box": {
+            "bottom": 603,
+            "left": 1655,
+            "right": 1769,
+            "top": 582
+          },
+          "normalized": "available",
+          "text": "Available"
+        },
+        {
+          "box": {
+            "bottom": 373,
+            "left": 1923,
+            "right": 1937,
+            "top": 362
+          },
+          "normalized": "17",
+          "text": "17"
+        },
+        {
+          "box": {
+            "bottom": 737,
+            "left": 1923,
+            "right": 1936,
+            "top": 725
+          },
+          "normalized": "16",
+          "text": "16"
+        },
+        {
+          "box": {
+            "bottom": 981,
+            "left": 1925,
+            "right": 1935,
+            "top": 969
+          },
+          "normalized": "11",
+          "text": "11"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 1957,
+            "right": 2005,
+            "top": 1148
+          },
+          "normalized": "16",
+          "text": "1/6"
+        },
+        {
+          "box": {
+            "bottom": 68,
+            "left": 2110,
+            "right": 2420,
+            "top": 32
+          },
+          "normalized": "buildigsheroes",
+          "text": "Buildigs HeROes"
+        },
+        {
+          "box": {
+            "bottom": 209,
+            "left": 2018,
+            "right": 2111,
+            "top": 185
+          },
+          "normalized": "bomb",
+          "text": "BoMb"
+        },
+        {
+          "box": {
+            "bottom": 330,
+            "left": 2018,
+            "right": 2345,
+            "top": 306
+          },
+          "normalized": "elixircollectorx7",
+          "text": "ElixiR CollectoR X7"
+        },
+        {
+          "box": {
+            "bottom": 455,
+            "left": 2017,
+            "right": 2327,
+            "top": 423
+          },
+          "normalized": "elixirstoragex4",
+          "text": "Elixir StoRage x4"
+        },
+        {
+          "box": {
+            "bottom": 573,
+            "left": 2017,
+            "right": 2292,
+            "top": 549
+          },
+          "normalized": "airdefensex3",
+          "text": "AiR Defense x3"
+        },
+        {
+          "box": {
+            "bottom": 696,
+            "left": 2017,
+            "right": 2323,
+            "top": 666
+          },
+          "normalized": "wizardtowerk5",
+          "text": "WizaRd ToweRK5"
+        },
+        {
+          "box": {
+            "bottom": 820,
+            "left": 2040,
+            "right": 2320,
+            "top": 786
+          },
+          "normalized": "buildershutx5",
+          "text": "BuildeR\u0027S Hut x5"
+        },
+        {
+          "box": {
+            "bottom": 937,
+            "left": 2018,
+            "right": 2298,
+            "top": 913
+          },
+          "normalized": "bombtowerx2",
+          "text": "BoMb TOWeR X2"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2143,
+            "right": 2187,
+            "top": 1148
+          },
+          "normalized": "12",
+          "text": "1/2"
+        },
+        {
+          "box": {
+            "bottom": 129,
+            "left": 2392,
+            "right": 2610,
+            "top": 103
+          },
+          "normalized": "uuuyuuuo",
+          "text": "UUUy UUUO"
+        },
+        {
+          "box": {
+            "bottom": 209,
+            "left": 2470,
+            "right": 2567,
+            "top": 179
+          },
+          "normalized": "30mos",
+          "text": "30M Os"
+        },
+        {
+          "box": {
+            "bottom": 250,
+            "left": 2447,
+            "right": 2560,
+            "top": 219
+          },
+          "normalized": "40o0o",
+          "text": "40 O0O"
+        },
+        {
+          "box": {
+            "bottom": 325,
+            "left": 2527,
+            "right": 2558,
+            "top": 305
+          },
+          "normalized": "2d",
+          "text": "2d"
+        },
+        {
+          "box": {
+            "bottom": 66,
+            "left": 2563,
+            "right": 2596,
+            "top": 30
+          },
+          "normalized": "x",
+          "text": "X"
+        },
+        {
+          "box": {
+            "bottom": 374,
+            "left": 2378,
+            "right": 2600,
+            "top": 336
+          },
+          "normalized": "420000o",
+          "text": "4200 00 O"
+        },
+        {
+          "box": {
+            "bottom": 447,
+            "left": 2523,
+            "right": 2558,
+            "top": 427
+          },
+          "normalized": "4d",
+          "text": "4d"
+        },
+        {
+          "box": {
+            "bottom": 496,
+            "left": 2380,
+            "right": 2568,
+            "top": 459
+          },
+          "normalized": "s5000o0",
+          "text": "S 500 0O0"
+        },
+        {
+          "box": {
+            "bottom": 573,
+            "left": 2485,
+            "right": 2568,
+            "top": 545
+          },
+          "normalized": "5d12h",
+          "text": "5d 12H"
+        },
+        {
+          "box": {
+            "bottom": 616,
+            "left": 2404,
+            "right": 2562,
+            "top": 582
+          },
+          "normalized": "8500o00",
+          "text": "8 500 O00"
+        },
+        {
+          "box": {
+            "bottom": 692,
+            "left": 2485,
+            "right": 2561,
+            "top": 665
+          },
+          "normalized": "4d12h",
+          "text": "4d 12H"
+        },
+        {
+          "box": {
+            "bottom": 736,
+            "left": 2374,
+            "right": 2562,
+            "top": 705
+          },
+          "normalized": "8000o00",
+          "text": "8 000 O00"
+        },
+        {
+          "box": {
+            "bottom": 816,
+            "left": 2481,
+            "right": 2560,
+            "top": 787
+          },
+          "normalized": "4d12h",
+          "text": "4d 12H"
+        },
+        {
+          "box": {
+            "bottom": 859,
+            "left": 2377,
+            "right": 2593,
+            "top": 823
+          },
+          "normalized": "7000o00o",
+          "text": "7 000 O00 O"
+        },
+        {
+          "box": {
+            "bottom": 981,
+            "left": 2377,
+            "right": 2572,
+            "top": 947
+          },
+          "normalized": "7000o00",
+          "text": "7 000 O00"
+        },
+        {
+          "box": {
+            "bottom": 1171,
+            "left": 2507,
+            "right": 2554,
+            "top": 1148
+          },
+          "normalized": "01",
+          "text": "0/1"
+        }
+      ],
+      "productionBuilderReading": "builders uncertain | status\u003dUNCERTAIN free\u003dnull total\u003dnull busy\u003dnull goblin\u003dfalse/false face\u003dnull confidence\u003d0.3",
+      "screenState": {
+        "closeButton": {
+          "bottom": 136,
+          "left": 238,
+          "right": 272,
+          "top": 99
+        },
+        "confidence": 0.1,
+        "contributing": [
+          "closeButton:(238,99)-(272,136)",
+          "keyword:build x2",
+          "state:UNKNOWN"
+        ],
+        "meanSaturation": 0.49213874,
+        "meanValue": 0.5493405,
+        "state": "UNKNOWN"
+      },
+      "success": true
+    }
+  ],
+  "startedAtMillis": 1794903532696
+}

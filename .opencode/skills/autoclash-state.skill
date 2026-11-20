@@ -1,0 +1,51 @@
+# AutoClash: autoclash-state Skill
+
+**Purpose**: Screen-state detection, transitions, recovery, and persistence for the AutoClash sideloaded app. Tracks the current UI state, transition paths, and data persistence across runs. Portable skill file — no runtime framework, no Android LSP, no MCP required.
+
+**Scope**: State machine and recovery logic analysis for AutoClash UI flows.
+
+**Documented States** (based on codebase analysis):
+
+| State | Description | Transitions From | Data Persisted |
+|---|---|---|---|
+| `idle` | No active operation; main dashboard visible | — | — |
+| `recording` | Macro recording in progress | `idle`, `paused` | recorded_macro.json |
+| `playback` | Macro playback in progress | `idle` | — |
+| `ocr_scanning` | OCR scan of game screen in progress | `idle` | auto_walls_scan.json |
+| `selection` | Wall selection UI shown | `ocr_scanning` | auto_walls_config.json |
+| `upgrading` | Wall upgrade in progress | `selection` | upgrade progress state |
+| `recovery` | Error recovery or restore flow | any failure state | recovery state JSON |
+
+**State Transitions** (documented flows):
+- `idle` → `recording` (start macro recording)
+- `recording` → `idle` (stop recording, save macro)
+- `idle` → `playback` (start macro playback)
+- `idle` → `ocr_scanning` (start OCR scan of screen)
+- `ocr_scanning` → `selection` (OCR complete, show selection UI)
+- `selection` → `upgrading` (user confirms wall upgrade)
+- `upgrading` → `selection` (upgrade complete, return to selection)
+- Any state → `recovery` (error/Exception, enter recovery flow)
+- `recovery` → `idle` (recovery complete, return to dashboard)
+
+**Data Persistence Points**:
+- `auto_walls_config.json` — user configuration (pay settings, min confidence)
+- `auto_walls_scan.json` — last OCR scan results
+- Macro recording files (JSON)
+- Session counters (verified upgrades, attacks since verified)
+
+**Recovery Patterns**:
+- On crash/restart: resume from last persisted state
+- Failed upgrade: retry or rollback to previous selection
+- OCR failure: re-scan with adjusted confidence threshold
+- Permission loss (Shizuku/overlay): re-grant flow
+
+**Constraints**:
+- Read-only: documents state machine; does not modify app, device, or git state
+- No ADB, no device interaction, no APK installation during reconciliation
+- Part of the "four project-specific skills" for P1 execution
+- Intended for workflow design, not runtime execution during reconciliation
+
+**Integration**:
+- Pairs with `ocr-regression` for OCR confidence threshold validation
+- Pairs with `gesture-concurrency` for serialized gesture execution during state transitions
+- Used for designing the P1 recovery workflow, not executing it during reconciliation
