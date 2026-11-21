@@ -152,6 +152,34 @@ class AutoWallsPersistenceTest {
     }
 
     @Test
+    fun `the scan account tag round-trips and legacy files load as null`() {
+        val repo = repository()
+        val report = AutoWallsScanReport(
+            at = 1_000L,
+            foregroundPackage = "com.supercell.clashofclans",
+            gameForeground = true,
+            captured = true,
+            scanId = 4243L,
+            profileTag = "#QP2YG0JRJ",
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH,
+            minConfidence = 0.6f
+        )
+        repo.saveScan(report)
+
+        assertEquals("#QP2YG0JRJ", repo.loadScan()!!.profileTag)
+
+        // A legacy report written before identity tracking must not invent one.
+        java.nio.file.Files.write(
+            File(directory, "auto_walls_scan.json").toPath(),
+            """
+            {"at":500,"captured":false,"scanId":9,"schemaVersion":1}
+            """.trimIndent().toByteArray()
+        )
+        assertNull(repository().loadScan()!!.profileTag)
+    }
+
+    @Test
     fun `C8 an old scan file without a scan id loads as zero`() {
         val repo = repository()
         // A legacy StoredScan JSON: no scanId field was ever written.

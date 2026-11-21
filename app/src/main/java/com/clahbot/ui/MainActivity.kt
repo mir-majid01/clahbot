@@ -76,7 +76,6 @@ import androidx.lifecycle.lifecycleScope
 import com.clahbot.BuildConfig
 import com.clahbot.R
 import com.clahbot.data.AttackRepository
-import com.clahbot.data.AppEventLog
 import com.clahbot.data.BotState
 import com.clahbot.data.CaptureSource
 import com.clahbot.data.MacroShare
@@ -173,17 +172,17 @@ class MainActivity : ComponentActivity() {
             val settings by SettingsStore.get(this).settings.collectAsState()
             val historyRequest by historyRequests.collectAsState()
             val permissionsTick by permissionRefresh.collectAsState()
+            // Closing the planner returns to the dashboard in this same activity
+            // instead of finishing it, so the app never drops straight to the
+            // launcher when the planner was opened over a running dashboard.
+            var plannerOpen by remember(startWithPlanner) {
+                mutableStateOf(startWithPlanner)
+            }
             AutoClashTheme(settings.theme) {
-                if (startWithPlanner) {
+                if (plannerOpen) {
                     VillagePlannerScreen(
                         viewModel = VillagePlannerViewModel(application),
-                        onClose = { finish() },
-                        onPublishScan = { reportJson ->
-                            // Publication entry point: the controller passes the
-                            // completed scan report JSON here; the planner applies
-                            // it to the active profile (Agent 1 → Agent 2).
-                            AppEventLog.log("village-planner: scan published ($reportJson)")
-                        }
+                        onClose = { plannerOpen = false }
                     )
                 } else {
                     DashboardScreen(

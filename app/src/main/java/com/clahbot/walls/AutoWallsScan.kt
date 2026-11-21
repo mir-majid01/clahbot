@@ -100,6 +100,14 @@ data class AutoWallsScanReport(
      * through this id; 0 marks reports built outside a gate-owning scan.
      */
     val scanId: Long = 0L,
+    /**
+     * Player tag of the profile that was active when the scan ran, or null when
+     * no profile was selected / the report predates identity tracking.
+     *
+     * A scan without a matching identity must never be applied to another
+     * account's inventory. This is a label only: it grants no authorization.
+     */
+    val profileTag: String? = null,
     /** How completely and honestly the scan concluded. */
     val outcome: ScanOutcome = ScanOutcome.BOTTOM_UNCONFIRMED,
 ) {

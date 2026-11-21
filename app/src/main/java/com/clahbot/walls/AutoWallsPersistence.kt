@@ -511,6 +511,8 @@ class AutoWallsRepository internal constructor(
         val selectedAffordability: String? = null,
         /** Scan identity (Round 3.5 conflict C8); old files load as 0. */
         val scanId: Long = 0L,
+        /** Active player tag when the scan ran; null in files written before it. */
+        val profileTag: String? = null,
         override val schemaVersion: Int = 0
     ) : StoredFile {
         fun toReport(): AutoWallsScanReport = AutoWallsScanReport(
@@ -559,7 +561,8 @@ class AutoWallsRepository internal constructor(
             selectedAffordability = selectedAffordability.orEmpty(),
             // 0 marks a report built outside a gate-owning scan, or a scan
             // written by an older build (conflict C8).
-            scanId = scanId
+            scanId = scanId,
+            profileTag = profileTag
         )
 
         companion object {
@@ -603,6 +606,7 @@ class AutoWallsRepository internal constructor(
                 selectedAffordable = report.selectedAffordable,
                 selectedAffordability = report.selectedAffordability,
                 scanId = report.scanId,
+                profileTag = report.profileTag,
                 schemaVersion = SCHEMA_VERSION
             )
         }

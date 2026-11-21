@@ -56,6 +56,12 @@ class AutoWallsScanner(
      * happened when the panel said they did; 0 means "unknown".
      */
     private val startedAtMillis: Long = 0L,
+    /**
+     * The player tag of the profile selected when the scan runs. Persisted with
+     * the report so the planner can refuse to apply a scan from another
+     * account. A label only — it authorizes nothing.
+     */
+    private val profileTag: () -> String? = { null },
     private val onPhase: (RunNowPhase, String) -> Unit = { _, _ -> }
 ) {
 
@@ -99,6 +105,7 @@ class AutoWallsScanner(
                     "sinceClickMs=${elapsedSinceClick(now())}"
             )
             val report = AutoWallsScan.gateRefused(foregroundPackage, config, now(), scanId)
+                .copy(profileTag = profileTag())
             repository.saveScan(report)
             log(
                 "auto-walls-2.0 scan pkg=${foregroundPackage ?: "-"} rows=0 " +
@@ -284,7 +291,7 @@ class AutoWallsScanner(
         }
         // Persist the scan identity with the report so a stored report can be
         // tied back to the session that produced it (conflict C8).
-        val stored = report.copy(scanId = scanId)
+        val stored = report.copy(scanId = scanId, profileTag = profileTag())
         repository.saveScan(stored)
         log(
             "auto-walls-2.0 scan pkg=${foregroundPackage ?: "-"} rows=${stored.candidates.size} " +

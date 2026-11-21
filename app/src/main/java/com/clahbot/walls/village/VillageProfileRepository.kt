@@ -55,6 +55,12 @@ import java.io.File
         val priorityOrder: List<Int> = emptyList(),
         val history: List<WallUpgradeRecord> = emptyList(),
         val progress: WallProgress = WallProgress(),
+        /** User-assigned account name; never part of the identity (the tag is). */
+        val displayName: String? = null,
+        /** Persisted [ProfileVerification.State] name; null = never verified. */
+        val verificationState: String? = null,
+        val verificationDetail: String = "",
+        val verifiedAtMillis: Long = 0L,
     )
 
     companion object {
@@ -92,7 +98,14 @@ import java.io.File
         val priorityOrder: List<Int>,
         val history: List<WallUpgradeRecord>,
         val progress: WallProgress,
-    )
+        val displayName: String? = null,
+        val verificationState: ProfileVerification.State = ProfileVerification.State.NONE,
+        val verificationDetail: String = "",
+        val verifiedAtMillis: Long = 0L,
+    ) {
+        /** Name to show in the UI, falling back to the immutable tag. */
+        val label: String get() = displayName?.takeIf { it.isNotBlank() } ?: tag
+    }
 
     data class State(
         val profiles: List<VillageProfile> = emptyList(),
@@ -166,6 +179,64 @@ import java.io.File
     }
 
     /**
+     * Assigns a human-readable name to a profile. The tag stays the identity;
+     * a blank name removes the label and falls back to the tag.
+     */
+    suspend fun renameProfile(tag: String, name: String) = withContext(Dispatchers.IO) {
+        withProfileLock(tag) {
+            it.copy(displayName = name.trim().takeIf { trimmed -> trimmed.isNotEmpty() })
+        }
+    }
+
+    /**
+     * Deletes a profile and everything attached to it (inventory, priority
+     * order, history, progress, verification). Deleting the active profile
+     * moves the selection to the first remaining profile, or clears it.
+     */
+    suspend fun deleteProfile(tag: String) = withContext(Dispatchers.IO) {
+        val normalized = PlayerTags.normalize(tag) ?: return@withContext
+        mutex.withLock {
+            val file = readLocked()
+            val remaining = file.profiles.filterNot { it.tag == normalized }
+            if (remaining.size == file.profiles.size) return@withLock
+            val activeTag = if (file.activeTag == normalized) {
+                remaining.firstOrNull()?.tag
+            } else {
+                file.activeTag
+            }
+            writeLocked(file.copy(profiles = remaining, activeTag = activeTag))
+            reloadStateLocked()
+        }
+    }
+
+    /**
+     * Stores the outcome of an explicit account-verification action. This is a
+     * record of what the user (or a real OCR read) established — it is not
+     * inferred from inventory or reconciliation state.
+     */
+    suspend fun setVerification(
+        tag: String,
+        state: ProfileVerification.State,
+        detail: String,
+        atMillis: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        withProfileLock(tag) {
+            it.copy(
+                verificationState = state.name,
+                verificationDetail = detail,
+                verifiedAtMillis = atMillis,
+            )
+        }
+    }
+
+    /** Forgets any verification for [tag]; used when identity changes. */
+    suspend fun clearVerification(tag: String) = withContext(Dispatchers.IO) {
+        withProfileLock(tag) {
+            it.copy(verificationState = null, verificationDetail = "", verifiedAtMillis = 0L)
+        }
+    }
+
+    /**
      * Records an upgrade attempt result. [verification] carries the
      * verification verdict from `UpgradeVerification`; unverified records are
      * kept in history but never advance progress counters.
@@ -220,6 +291,13 @@ import java.io.File
             priorityOrder = existing?.priorityOrder ?: emptyList(),
             history = existing?.history ?: emptyList(),
             progress = WallProgress(),
+            // A display name belongs to the account, not the snapshot.
+            displayName = existing?.displayName,
+            // A fresh inventory proves nothing about which in-game account is
+            // on screen, so verification always starts over.
+            verificationState = null,
+            verificationDetail = "",
+            verifiedAtMillis = 0L,
         )
         val profiles = (listOf(stored) + file.profiles.filter { it.tag != tag })
         writeLocked(file.copy(profiles = profiles, activeTag = file.activeTag ?: tag))
@@ -252,6 +330,12 @@ import java.io.File
         priorityOrder = stored.priorityOrder,
         history = stored.history,
         progress = stored.progress,
+        displayName = stored.displayName?.takeIf { it.isNotBlank() },
+        verificationState = stored.verificationState
+            ?.let { name -> runCatching { ProfileVerification.State.valueOf(name) }.getOrNull() }
+            ?: ProfileVerification.State.NONE,
+        verificationDetail = stored.verificationDetail,
+        verifiedAtMillis = stored.verifiedAtMillis.coerceAtLeast(0L),
     )
 
     private fun file(): File = File(dir, FILE_NAME)

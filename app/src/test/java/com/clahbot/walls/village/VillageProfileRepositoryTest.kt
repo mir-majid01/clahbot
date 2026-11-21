@@ -238,6 +238,119 @@ class VillageProfileRepositoryTest {
         assertFalse(repo.activeProfile()!!.progress.uncertain)
     }
 
+    // --- naming, deletion & verification --------------------------------------------------
+
+    @Test
+    fun `rename sets a display label without changing the tag identity`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.renameProfile("#qp2yg0jrj", "  Main TH13  ")
+
+        val profile = repo.state.value.profiles.first()
+        assertEquals("#QP2YG0JRJ", profile.tag)
+        assertEquals("Main TH13", profile.displayName)
+        assertEquals("Main TH13", profile.label)
+        assertEquals("#QP2YG0JRJ", repo.state.value.activeTag)
+
+        val reloaded = VillageProfileRepository(dir)
+        assertEquals("Main TH13", reloaded.state.value.profiles.first().displayName)
+    }
+
+    @Test
+    fun `blank rename falls back to the tag`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.renameProfile("#QP2YG0JRJ", "Alt")
+        repo.renameProfile("#QP2YG0JRJ", "   ")
+
+        val profile = repo.state.value.profiles.first()
+        assertNull(profile.displayName)
+        assertEquals("#QP2YG0JRJ", profile.label)
+    }
+
+    @Test
+    fun `deleting the active profile moves selection to the first remaining profile`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.import(th17, nowMillis = 2000L)
+        repo.setActiveTag("#QP2YG0JRJ")
+        repo.renameProfile("#LGU09RPC9", "Second")
+
+        repo.deleteProfile("#QP2YG0JRJ")
+
+        val state = repo.state.value
+        assertEquals(1, state.profiles.size)
+        assertEquals("#LGU09RPC9", state.profiles.first().tag)
+        assertEquals("#LGU09RPC9", state.activeTag)
+        assertEquals("Second", state.profiles.first().displayName)
+
+        // The deletion is durable, not just in memory.
+        val reloaded = VillageProfileRepository(dir)
+        assertEquals(1, reloaded.state.value.profiles.size)
+        assertEquals("#LGU09RPC9", reloaded.state.value.activeTag)
+    }
+
+    @Test
+    fun `deleting the last profile clears the selection`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.deleteProfile("#QP2YG0JRJ")
+
+        assertTrue(repo.state.value.profiles.isEmpty())
+        assertNull(repo.state.value.activeTag)
+        assertNull(repo.activeProfile())
+    }
+
+    @Test
+    fun `deleting an unknown tag changes nothing`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.deleteProfile("#NOPE0000")
+        assertEquals(1, repo.state.value.profiles.size)
+        assertEquals("#QP2YG0JRJ", repo.state.value.activeTag)
+    }
+
+    @Test
+    fun `verification is persisted per profile and survives reload`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.import(th17, nowMillis = 1000L)
+        repo.setVerification(
+            "#QP2YG0JRJ",
+            ProfileVerification.State.VERIFIED_MANUAL,
+            "confirmed by the user on this device",
+            atMillis = 5000L,
+        )
+
+        val th13Profile = repo.state.value.profiles.first { it.tag == "#QP2YG0JRJ" }
+        assertEquals(ProfileVerification.State.VERIFIED_MANUAL, th13Profile.verificationState)
+        assertEquals("confirmed by the user on this device", th13Profile.verificationDetail)
+        assertEquals(5000L, th13Profile.verifiedAtMillis)
+        // Verification never leaks to another account.
+        val th17Profile = repo.state.value.profiles.first { it.tag == "#LGU09RPC9" }
+        assertEquals(ProfileVerification.State.NONE, th17Profile.verificationState)
+
+        val reloaded = VillageProfileRepository(dir)
+        val persisted = reloaded.state.value.profiles.first { it.tag == "#QP2YG0JRJ" }
+        assertEquals(ProfileVerification.State.VERIFIED_MANUAL, persisted.verificationState)
+        assertEquals(5000L, persisted.verifiedAtMillis)
+
+        reloaded.clearVerification("#QP2YG0JRJ")
+        assertEquals(
+            ProfileVerification.State.NONE,
+            reloaded.state.value.profiles.first { it.tag == "#QP2YG0JRJ" }.verificationState,
+        )
+    }
+
+    @Test
+    fun `reimport clears verification but keeps the display name`() = runBlocking {
+        repo.import(th13, nowMillis = 1000L)
+        repo.renameProfile("#QP2YG0JRJ", "Main")
+        repo.setVerification("#QP2YG0JRJ", ProfileVerification.State.VERIFIED_MANUAL, "ok", atMillis = 5000L)
+
+        repo.import(th13, nowMillis = 6000L)
+
+        val profile = repo.activeProfile()!!
+        assertEquals("Main", profile.displayName)
+        assertEquals(ProfileVerification.State.NONE, profile.verificationState)
+        assertEquals("", profile.verificationDetail)
+        assertEquals(0L, profile.verifiedAtMillis)
+    }
+
     // --- corrupt file handling ------------------------------------------------------------
 
     @Test

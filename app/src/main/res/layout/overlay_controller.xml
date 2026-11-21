@@ -122,6 +122,23 @@
                 </LinearLayout>
             </FrameLayout>
 
+            <!-- Always-visible entry to the read-only Village Planner. -->
+            <TextView
+                android:id="@+id/btnHeaderPlanner"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_segment_track"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="62dp"
+                android:paddingHorizontal="8dp"
+                android:text="@string/village_planner_header"
+                android:textColor="#93C5FD"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
             <ImageButton
                 android:id="@+id/btnMinimize"
                 android:layout_width="40dp"

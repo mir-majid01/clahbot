@@ -109,6 +109,7 @@ import com.clahbot.BuildConfig
 import com.clahbot.diag.DiagCaptureRunner
 import com.clahbot.walls.WallDevice
 import com.clahbot.walls.WallScrollTraceSource
+import com.clahbot.walls.village.VillageProfileRepository
 import com.clahbot.input.BuiltGesture
 import com.clahbot.input.GetEventDiscovery
 import com.clahbot.input.InputAccessManager
@@ -873,6 +874,10 @@ class FloatingMenuService : Service() {
         view.findViewById<TextView>(R.id.btnPageController).setOnClickListener { setPage(PAGE_CONTROLLER) }
         view.findViewById<TextView>(R.id.btnPageStats).setOnClickListener { setPage(PAGE_STATS) }
         view.findViewById<TextView>(R.id.btnPageWalls).setOnClickListener { setPage(PAGE_WALLS) }
+        view.findViewById<TextView>(R.id.btnHeaderPlanner).setOnClickListener {
+            haptic()
+            openVillagePlanner()
+        }
         view.findViewById<Button>(R.id.btnUndo).setOnClickListener {
             haptic()
             undoDelete()
@@ -1328,6 +1333,10 @@ class FloatingMenuService : Service() {
                         device = AutoWallsDevice(gameEngine, resultsReader, GestureAuthority.shared()),
                         log = { message -> AppEventLog.log(message) },
                         startedAtMillis = clickedAt,
+                        profileTag = {
+                            VillageProfileRepository.get(this@FloatingMenuService)
+                                .state.value.activeTag
+                        },
                         onPhase = { phase, detail ->
                             AppEventLog.log("auto-walls-ui phase=${phase.name} $detail")
                             scope.launch { setWallScanBusy(true, phase.label()) }
