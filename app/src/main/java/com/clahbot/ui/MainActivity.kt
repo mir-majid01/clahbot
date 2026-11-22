@@ -218,9 +218,11 @@ class MainActivity : ComponentActivity() {
 
     private fun readPlannerRequest(intent: Intent?): PlannerRequest? {
         val action = intent?.getStringExtra(EXTRA_PLANNER_ACTION) ?: return null
+        val route = PlannerRoutes.resolve(action, intent.getStringExtra(EXTRA_PLANNER_TAG))
+        if (route !is PlannerRoutes.Result.Open) return null
         return PlannerRequest(
-            action = action,
-            tag = intent.getStringExtra(EXTRA_PLANNER_TAG),
+            action = route.action,
+            tag = route.tag,
             id = System.nanoTime(),
         )
     }

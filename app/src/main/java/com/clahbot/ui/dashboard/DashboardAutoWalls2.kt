@@ -73,6 +73,7 @@ import com.clahbot.walls.AutoWallsRepository
 import com.clahbot.walls.AutoWallsScan
 import com.clahbot.walls.AutoWallsScanReport
 import com.clahbot.walls.AutoWallsScanner
+import com.clahbot.walls.village.VillageProfileRepository
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallCriterion
 import com.clahbot.walls.WallCurrency
@@ -179,10 +180,20 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
             countdown = 0
             scanning = true
             val result = try {
+                // The same read-only scan also feeds the Village Planner when a
+                // profile is selected. Evidence is bound to this live-scan
+                // session, so a report from an older scan can never become
+                // current evidence.
+                val planner = VillageProfileRepository.get(context)
+                val session = if (planner.state.value.activeTag != null) {
+                    planner.beginLiveScanSession()
+                } else {
+                    null
+                }
                 // One reader per scan: the OCR engine is warmed for this read and
                 // released after, so the card never leaks a recognizer.
                 val reader = AppResultsReader(context)
-                try {
+                val scan = try {
                     AutoWallsScanner(
                         repository = repository,
                         // The shared gesture authority: the scan's list scroll
@@ -193,11 +204,23 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
                             reader,
                             GestureAuthority.shared()
                         ),
-                        log = { message -> AppEventLog.log(message) }
+                        log = { message -> AppEventLog.log(message) },
+                        startedAtMillis = session?.startedAtMillis ?: System.currentTimeMillis(),
+                        profileTag = { planner.state.value.activeTag }
                     ).scan()
                 } finally {
                     reader.closeAsync()
                 }
+                if (session != null) {
+                    when (val published = planner.publishScan(session, scan)) {
+                        is VillageProfileRepository.ScanPublishResult.Rejected ->
+                            AppEventLog.log(
+                                "auto-walls-2.0: planner evidence rejected: ${published.reason}"
+                            )
+                        is VillageProfileRepository.ScanPublishResult.Accepted -> Unit
+                    }
+                }
+                scan
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

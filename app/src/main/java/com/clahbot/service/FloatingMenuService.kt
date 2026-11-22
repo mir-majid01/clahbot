@@ -49,6 +49,7 @@ import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.Switch
@@ -93,7 +94,11 @@ import com.clahbot.overlay.OverlayPoint
 import com.clahbot.overlay.OverlayPositionStore
 import com.clahbot.overlay.TouchTargets
 import com.clahbot.overlay.TouchEffectsView
+import com.clahbot.BuildConfig
 import com.clahbot.walls.AutoWallsDevice
+import com.clahbot.walls.WallDevice
+import com.clahbot.walls.WallBuilderAuthority
+import com.clahbot.diag.DiagCaptureRunner
 import com.clahbot.walls.AutoWallsRepository
 import com.clahbot.walls.AutoWallsRuntime
 import com.clahbot.walls.AutoWallsScan
@@ -102,14 +107,9 @@ import com.clahbot.walls.AutoWallsScanReport
 import com.clahbot.walls.AutoWallsSession
 import com.clahbot.walls.AutoWallsState
 import com.clahbot.walls.BuilderDetection
-import com.clahbot.walls.RunNowPhase
-import com.clahbot.walls.WallBuilderAuthority
-import com.clahbot.walls.WallCurrency
-import com.clahbot.BuildConfig
-import com.clahbot.diag.DiagCaptureRunner
-import com.clahbot.walls.WallDevice
-import com.clahbot.walls.WallScrollTraceSource
+import com.clahbot.walls.village.ProfileVerification
 import com.clahbot.walls.village.VillageProfileRepository
+import com.clahbot.walls.WallCurrency
 import com.clahbot.input.BuiltGesture
 import com.clahbot.input.GetEventDiscovery
 import com.clahbot.input.InputAccessManager
@@ -133,6 +133,7 @@ import com.clahbot.session.GameSessionTracker
 import com.clahbot.ui.MacroInputActivity
 import com.clahbot.ui.MacroInputRelay
 import com.clahbot.ui.MainActivity
+import com.clahbot.ui.PlannerRoutes
 import com.clahbot.ui.SettingsActivity
 import com.clahbot.ui.design.Ds
 import com.clahbot.ui.widget.LootRowLayout
@@ -192,16 +193,6 @@ class FloatingMenuService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
 
-    /** The running read-only diagnostic capture, if any. */
-    private var diagJob: Job? = null
-
-    /**
-     * Whether the developer-only 3-frame capture also stores crop images.
-     * The user-facing "Save images" switch is gone; the normal scroll trace
-     * stores its manifest only, and never runs continuous screenshots.
-     */
-    private var diagImagesEnabled = false
-
     /** Context with the controller size applied; every overlay dp/sp uses it. */
     private var uiContext: Context = this
 
@@ -239,6 +230,8 @@ class FloatingMenuService : Service() {
     private var prepareSource: InputEventSource? = null
     private var prepareToken = 0
     private var tappingSwitchUpdating = false
+    private var wallDiagnosticsOpen = false
+    private var villageStateJob: Job? = null
     private var activeRecordingMode: RecordingMode? = null
 
     @Volatile
@@ -301,18 +294,16 @@ class FloatingMenuService : Service() {
     /** Auto Walls 2.0 runtime cached for the attack counter feed; runs start fresh. */
     private var autoWallsRuntime: AutoWallsRuntime? = null
     private var autoWallsScanJob: Job? = null
-    /**
-     * Set synchronously on the click, before the coroutine that performs the
-     * scan is even created. The UI acknowledgement must never wait for capture
-     * or OCR work, and a second tap in the same frame must see an active scan.
-     */
+    private var autoWallsRunJob: Job? = null
+    private var diagJob: Job? = null
+    private var diagImagesEnabled = false
     private var autoWallsScanStarting = false
-
-    /** Latest Run-now phase, e.g. "opening Build menu"; shown while active. */
     private var autoWallsPhase: String = ""
 
     private val autoWallsRepository: AutoWallsRepository
         get() = AutoWallsRepository.get(this)
+    private val villageProfileRepository: VillageProfileRepository
+        get() = VillageProfileRepository.get(this)
     private var resultToastHide: Runnable? = null
 
     private val timerRunnable = object : Runnable {
@@ -874,10 +865,6 @@ class FloatingMenuService : Service() {
         view.findViewById<TextView>(R.id.btnPageController).setOnClickListener { setPage(PAGE_CONTROLLER) }
         view.findViewById<TextView>(R.id.btnPageStats).setOnClickListener { setPage(PAGE_STATS) }
         view.findViewById<TextView>(R.id.btnPageWalls).setOnClickListener { setPage(PAGE_WALLS) }
-        view.findViewById<TextView>(R.id.btnHeaderPlanner).setOnClickListener {
-            haptic()
-            openVillagePlanner()
-        }
         view.findViewById<Button>(R.id.btnUndo).setOnClickListener {
             haptic()
             undoDelete()
@@ -902,6 +889,36 @@ class FloatingMenuService : Service() {
                 )
             }
         }
+        view.findViewById<Button>(R.id.btnOpenPlanner).setOnClickListener {
+            haptic()
+            showOpenAppConfirm(
+                "Open Village Planner?",
+                "This leaves Clash of Clans. Your game stays open in the background.",
+                "Open app"
+            ) {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(MainActivity.EXTRA_OPEN_PLANNER, true)
+                )
+            }
+        }
+        // Village profile: Verify stays a first-class button; every other
+        // profile action lives in the three-dot menu on this card.
+        view.findViewById<Button>(R.id.vpVerifyTag).setOnClickListener {
+            haptic()
+            openPlannerAction("verify")
+        }
+        view.findViewById<Button>(R.id.vpImportJson).setOnClickListener {
+            haptic()
+            openPlannerAction("import")
+        }
+        view.findViewById<ImageButton>(R.id.vpMenu).setOnClickListener { anchor ->
+            haptic()
+            showVillageProfileMenu(anchor)
+        }
+        startVillageProfileState()
+        refreshVillageProfileCard()
 
         view.findViewById<ImageButton>(R.id.btnRecPause).setOnClickListener {
             haptic()
@@ -1071,16 +1088,16 @@ class FloatingMenuService : Service() {
             haptic()
             startAutoWallsRun()
         }
-        view.findViewById<View>(R.id.btnOpenVillagePlanner).setOnClickListener {
+        view.findViewById<View>(R.id.btnWallDiagToggle).setOnClickListener {
             haptic()
-            openVillagePlanner()
+            wallDiagnosticsOpen = !wallDiagnosticsOpen
+            refreshAutoWalls()
         }
-        // The trace status line is the ONLY normal diagnostic entry: a tap runs
-        // the read-only scroll trace (movement, measured panel, dispatch result,
-        // stop reason). The old "Diag 3 shots" button and "Save images" switch
-        // are gone from the overlay; the 3-frame image capture is developer-only
-        // and lives behind a long-press in a debug build.
-        view.findViewById<TextView>(R.id.tvWallDiagStatus)?.apply {
+        // The trace row is the scanner's scroll observability: a tap runs the
+        // read-only list traversal (movement, measured panel, dispatch result,
+        // stop reason). The 3-frame capture stays developer-only behind a
+        // long-press in a debug build.
+        view.findViewById<TextView>(R.id.tvWallTrace)?.apply {
             setOnClickListener {
                 haptic()
                 startDiagnosticScrollTrace()
@@ -1145,25 +1162,211 @@ class FloatingMenuService : Service() {
                 )
             }
         }
-        view.findViewById<TextView>(R.id.tvWallStatus)?.text = when {
-            config.enabled && config.allowTapping -> "On · tapping enabled"
-            config.enabled -> "On · scan only (list scroll, tapping off)"
-            else -> "Off — turn on to let Auto Walls run"
+        view.findViewById<TextView>(R.id.tvWallStateChip)?.apply {
+            text = if (config.enabled) "ON" else "OFF"
+            setTextColor(if (config.enabled) Ds.SUCCESS else Ds.MUTED)
+            background = Ds.pill(
+                if (config.enabled) Ds.SUCCESS_BG else Ds.INPUT,
+                this@FloatingMenuService
+            )
         }
-        view.findViewById<TextView>(R.id.tvWallReport)?.text =
-            scanReportText(autoWallsRepository.loadScan())
-        view.findViewById<TextView>(R.id.tvWallBuilders)?.text =
-            builderReportText(autoWallsRepository.loadScan())
+        view.findViewById<TextView>(R.id.tvWallMode)?.text = when {
+            config.enabled && config.allowTapping ->
+                "On · scanner and upgrade taps enabled"
+            config.enabled ->
+                "On · scanner only · upgrade taps locked"
+            else -> "Off · scanner idle"
+        }
+        view.findViewById<TextView>(R.id.tvWallSafety)?.apply {
+            text = if (config.allowTapping) "Upgrade taps permitted" else "Upgrade taps locked"
+            setTextColor(if (config.allowTapping) Ds.WARN else Ds.SUCCESS)
+        }
+        view.findViewById<TextView>(R.id.tvTappingState)?.apply {
+            text = if (config.allowTapping) "ON" else "OFF"
+            setTextColor(if (config.allowTapping) Ds.WARN else Ds.SUCCESS)
+            background = Ds.pill(
+                if (config.allowTapping) Ds.WARN_BG else Ds.SUCCESS_BG,
+                this@FloatingMenuService
+            )
+        }
+        view.findViewById<TextView>(R.id.tvWallSafetyBody)?.text = if (config.allowTapping) {
+            "Upgrades may be tapped only when the scanner and authorization checks both allow it."
+        } else {
+            "Scans may scroll the wall list through GestureAuthority. No row is selected and no upgrade is tapped."
+        }
+        val scan = autoWallsRepository.loadScan()
+        view.findViewById<TextView>(R.id.tvWallReport)?.apply {
+            text = compactScanHeadline(scan)
+            setTextColor(scanHeadlineColor(scan))
+        }
+        view.findViewById<TextView>(R.id.tvWallBuilders)?.text = builderReportText(scan)
+        view.findViewById<View>(R.id.wallDiag)?.visibility =
+            if (wallDiagnosticsOpen) View.VISIBLE else View.GONE
+        view.findViewById<TextView>(R.id.btnWallDiagToggle)?.text =
+            if (wallDiagnosticsOpen) "Hide details" else "View details"
+        view.findViewById<TextView>(R.id.tvWallDiag)?.text = scanReportText(scan)
+        view.findViewById<View>(R.id.btnWallRun)?.alpha =
+            if (config.enabled) 1f else 0.55f
+    }
+
+    /** Opens the dashboard planner with one explicit action for the current profile. */
+    private fun openPlannerAction(action: String, tag: String? = null, confirm: Boolean = false) {
+        val route = when (val resolved = PlannerRoutes.resolve(action, tag)) {
+            is PlannerRoutes.Result.Refused -> {
+                // An unknown action, or a profile action with no selected
+                // profile, never opens an ambiguous dashboard state.
+                AppEventLog.log("planner route refused: ${resolved.reason}")
+                return
+            }
+            is PlannerRoutes.Result.Open -> resolved
+        }
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_PLANNER, true)
+            .putExtra(MainActivity.EXTRA_PLANNER_ACTION, route.action)
+        if (route.tag != null) intent.putExtra(MainActivity.EXTRA_PLANNER_TAG, route.tag)
+        if (confirm) {
+            showOpenAppConfirm(
+                "Open Village Planner?",
+                "This leaves Clash of Clans. Your game stays open in the background.",
+                "Open app"
+            ) { startActivity(intent) }
+        } else {
+            startActivity(intent)
+        }
+    }
+
+    /**
+     * Three-dot profile menu. It always operates on the currently selected
+     * profile; with no selection only switching/importing is offered. Delete
+     * routes to the planner's confirmation dialog, so there is exactly one
+     * delete implementation.
+     */
+    private fun showVillageProfileMenu(anchor: View) {
+        val state = villageProfileRepository.state.value
+        val profile = state.profiles.firstOrNull { it.tag == state.activeTag }
+        val menu = PopupMenu(uiContext, anchor)
+        menu.menu.add(0, 1, 0, "Switch profile")
+        menu.menu.add(0, 2, 1, "Rename profile").isEnabled = profile != null
+        menu.menu.add(0, 3, 2, "Edit imported JSON").isEnabled = profile != null
+        menu.menu.add(0, 4, 3, "Export JSON").isEnabled = profile != null
+        menu.menu.add(0, 5, 4, "Import JSON")
+        menu.menu.add(0, 6, 5, "Delete profile").isEnabled = profile != null
+        menu.setOnMenuItemClickListener { item ->
+            val tag = profile?.tag
+            when (item.itemId) {
+                1 -> openPlannerAction("switch")
+                2 -> tag?.let { openPlannerAction("rename", it) }
+                3 -> tag?.let { openPlannerAction("edit", it) }
+                4 -> tag?.let { openPlannerAction("export", it) }
+                5 -> openPlannerAction("import")
+                6 -> tag?.let { openPlannerAction("delete", it) }
+            }
+            true
+        }
+        menu.show()
+    }
+
+    /** One collector shared by every controller rebuild. */
+    private fun startVillageProfileState() {
+        if (villageStateJob?.isActive == true) return
+        villageStateJob = scope.launch {
+            villageProfileRepository.state.collect { refreshVillageProfileCard() }
+        }
+    }
+
+    /**
+     * Fills the profile card from the shared planner state. No placeholder
+     * values: with no active profile the card shows an explicit empty state and
+     * Verify is disabled rather than displaying "#TAG"/"TH?".
+     */
+    private fun refreshVillageProfileCard() {
+        val view = controllerView ?: return
+        val state = villageProfileRepository.state.value
+        val profile = state.profiles.firstOrNull { it.tag == state.activeTag }
+        val tagView = view.findViewById<TextView>(R.id.vpTag) ?: return
+        val townHallView = view.findViewById<TextView>(R.id.vpTownHall)
+        val verificationView = view.findViewById<TextView>(R.id.vpVerification)
+        val verifyButton = view.findViewById<Button>(R.id.vpVerifyTag)
+        if (profile == null) {
+            tagView.text = "No profile selected"
+            tagView.setTextColor(Ds.MUTED)
+            townHallView?.visibility = View.GONE
+            verificationView?.apply {
+                text = if (state.profiles.isEmpty()) {
+                    "Import a village export to begin"
+                } else {
+                    "Open the menu to choose a profile"
+                }
+                setTextColor(Ds.MUTED)
+                background = null
+            }
+            verifyButton?.isEnabled = false
+            verifyButton?.alpha = 0.5f
+            return
+        }
+        tagView.text = profile.displayName?.let { "$it · ${profile.tag}" } ?: profile.tag
+        tagView.setTextColor(Ds.TEXT)
+        val townHall = profile.village.townHallLevel
+        townHallView?.let {
+            it.visibility = if (townHall == null) View.GONE else View.VISIBLE
+            if (townHall != null) it.text = "TH$townHall"
+        }
+        verifyButton?.isEnabled = true
+        verifyButton?.alpha = 1f
+        val (label, color, chipBackground) = when (state.verification.state) {
+            ProfileVerification.State.VERIFIED_OCR -> Triple("VERIFIED", Ds.SUCCESS, Ds.SUCCESS_BG)
+            ProfileVerification.State.VERIFIED_MANUAL -> Triple("MANUAL", Ds.WARN, Ds.WARN_BG)
+            ProfileVerification.State.MISMATCH -> Triple("MISMATCH", Ds.DANGER_TEXT, Ds.WARN_BG)
+            ProfileVerification.State.AMBIGUOUS -> Triple("AMBIGUOUS", Ds.DANGER_TEXT, Ds.WARN_BG)
+            ProfileVerification.State.NONE -> Triple("PENDING", Ds.WARN, Ds.WARN_BG)
+        }
+        verificationView?.apply {
+            text = label
+            setTextColor(color)
+            background = Ds.pill(chipBackground, this@FloatingMenuService)
+        }
+    }
+
+    /** Compact, honest one-liner; the full OCR text stays behind "View details". */
+    private fun compactScanHeadline(report: AutoWallsScanReport?): String {
+        if (report == null) return "No scan yet"
+        val reasonSuffix = report.reason
+            ?.takeIf { it.isNotBlank() }
+            ?.let { System.lineSeparator() + it }
+            ?: ""
+        if (!report.captured) {
+            return "Scan failed — screen not captured" + reasonSuffix
+        }
+        if (report.candidates.isEmpty() || report.viewports <= 0) {
+            return "Scan failed — wall list not detected" + reasonSuffix
+        }
+        val counts = report.candidates.size.toString() + " row(s) · " +
+            report.identifiedRows + " identified · " + report.uncertainRows + " uncertain"
+        return if (!report.bottomReached) {
+            "Scan incomplete — bottom not confirmed" + System.lineSeparator() + counts
+        } else {
+            val pieces = report.candidates.sumOf { it.count ?: 0 }
+            "Scan completed — $pieces wall piece(s)" + System.lineSeparator() + counts
+        }
+    }
+
+    private fun scanHeadlineColor(report: AutoWallsScanReport?): Int = when {
+        report == null -> Ds.MUTED
+        !report.captured -> Ds.DANGER_TEXT
+        report.candidates.isEmpty() || report.viewports <= 0 -> Ds.DANGER_TEXT
+        !report.bottomReached -> Ds.WARN
+        else -> Ds.SUCCESS
     }
 
     /**
      * Builder availability in the floating panel.
      *
-     * Authority is the imported village JSON (Village Planner). Until that
-     * profile interface is agreed the runtime has no validated builder numbers,
-     * so the line says `unknown … upgrades blocked`. The OCR reading of the
-     * builder strip is still shown, but explicitly labelled "not authority":
-     * it is device evidence for the log, never a licence to upgrade.
+     * Authority is the imported village JSON (Village Planner). The planner has
+     * no validated builder numbers for this session, so the line says
+     * `unknown … upgrades blocked`. The OCR reading of the builder strip is
+     * still shown, but explicitly labelled "not authority": it is device
+     * evidence for the log, never a licence to upgrade.
      */
     private fun builderReportText(report: AutoWallsScanReport?): String {
         val ocr = report?.let {
@@ -1176,9 +1379,6 @@ class FloatingMenuService : Service() {
                 goblinKnown = it.builderGoblinKnown
             )
         }
-        // The planner-owned repository is the future source here. No interface
-        // exists yet, so the honest answer is Unknown and upgrades stay
-        // blocked; OCR must never be promoted to fill the gap.
         return WallBuilderAuthority.panelLine(
             availability = WallBuilderAuthority.unknownNoImportedProfile,
             ocrDiagnostic = ocr
@@ -1216,10 +1416,10 @@ class FloatingMenuService : Service() {
             report.bottomReached -> "bottom reached"
             else -> "partial scan"
         }
-        val body = "$listState · ${report.candidates.size} detected row(s) " +
+        val body = "$listState · ${report.candidates.size} row(s) " +
             "(${report.identifiedRows} identified · ${report.partialRows} partial · " +
             "${report.uncertainRows} uncertain)" + scanCoverageText(report) +
-            " · ${report.eligible.size} planner-eligible · $picked · $pay"
+            " · ${report.eligible.size} eligible · $picked · $pay"
         return head + "\n" + body +
             "\n" + balances +
             (report.selectedAffordability
@@ -1236,15 +1436,10 @@ class FloatingMenuService : Service() {
     private fun balanceLine(report: AutoWallsScanReport): String {
         val gold = report.goldBalance?.let { AutoWallsScan.priceLabel(it) } ?: "unreadable"
         val elixir = report.elixirBalance?.let { AutoWallsScan.priceLabel(it) } ?: "unreadable"
-        // The affordable count is null when the balance is unreadable: that is
-        // "unknown", never zero walls. The panel font cannot draw an arrow, so
-        // the separator is ASCII.
-        val goldWalls = report.affordableGold?.toString() ?: "unknown"
-        val elixirWalls = report.affordableElixir?.toString() ?: "unknown"
         return "Gold $gold" + (if (report.goldStale) " (stale)" else "") +
-            " -> up to $goldWalls walls · " +
+            " → ${report.affordableGold} walls · " +
             "Elixir $elixir" + (if (report.elixirStale) " (stale)" else "") +
-            " -> up to $elixirWalls walls"
+            " → ${report.affordableElixir} walls"
     }
 
     /** How many list viewports the last scan actually captured. */
@@ -1279,18 +1474,23 @@ class FloatingMenuService : Service() {
         } else {
             autoWallsPhase = ""
             status.setTextColor(Color.parseColor("#94A3B8"))
+            status.text = ""
         }
     }
 
     /**
-     * The single scan entry point. `Scan screen` reads the list as it is;
+     * The single scan entry point. `Scan screen` reads the wall list as it is;
      * `Run now` opens the Build menu itself and then scans. Only one scan may
      * run at a time, so both buttons are locked while it holds the screen.
      *
-     * Run now uses the same read-only scanner: the only gesture it may add is
-     * the one `scan-open-build-menu` navigation tap. It never taps a wall row,
-     * confirms an upgrade, spends Gems or accepts an offer, and it does not
-     * require [AutoWallsConfig.allowTapping].
+     * Both variants use the scanner from the scanner branch; the only extra
+     * gesture Run now may add is the `scan-open-build-menu` navigation tap.
+     * Neither taps a wall row, confirms an upgrade, spends Gems nor requires
+     * [AutoWallsConfig.allowTapping].
+     *
+     * When an imported profile is selected the report is published as
+     * session-bound live evidence for the Village Planner. A rejected publish
+     * is logged; it is never retried against a different session.
      */
     private fun launchAutoWallsScan(runNow: Boolean) {
         val clickedAt = System.currentTimeMillis()
@@ -1300,25 +1500,16 @@ class FloatingMenuService : Service() {
             setWallScanBusy(true)
             return
         }
-        // Acknowledge the tap before any work that can take time. The slot is
-        // locked, both scan buttons are disabled and the panel names the state
-        // synchronously, so a slow capture/OCR pass can never look like a
-        // dropped click.
-        autoWallsScanStarting = true
-        setWallScanBusy(true, STARTING_SCAN_LABEL)
-        val shownAt = System.currentTimeMillis()
-        AppEventLog.log("auto-walls-timing click-received at=$clickedAt runNow=$runNow")
-        AppEventLog.log(
-            "auto-walls-timing starting-displayed at=$shownAt " +
-                "sinceClickMs=${shownAt - clickedAt} label=\"$STARTING_SCAN_LABEL\""
-        )
         val config = autoWallsRepository.loadConfig()
         if (runNow && !config.enabled) {
-            autoWallsScanStarting = false
-            setWallScanBusy(false)
             toast("Turn Auto Walls on first")
             return
         }
+        // Acknowledge the tap before any work that can take time: the slot is
+        // locked and both buttons are disabled synchronously.
+        autoWallsScanStarting = true
+        setWallScanBusy(true, STARTING_SCAN_LABEL)
+        AppEventLog.log("auto-walls-timing click-received at=$clickedAt runNow=$runNow")
         // Defensive mirror: the panel may not have been refreshed since the user
         // last changed the switch. The scan's own swipes are the only wall
         // gesture that survives either way.
@@ -1326,17 +1517,21 @@ class FloatingMenuService : Service() {
             .setAllowWallTapping(config.allowTapping)
         hapticEvent()
         autoWallsScanJob = scope.launch {
+            val planner = villageProfileRepository
+            val session = if (planner.state.value.activeTag != null) {
+                planner.beginLiveScanSession()
+            } else {
+                null
+            }
+            val scanStartedAt = session?.startedAtMillis ?: clickedAt
             val result = withContext(Dispatchers.Default) {
                 try {
                     AutoWallsScanner(
                         repository = autoWallsRepository,
                         device = AutoWallsDevice(gameEngine, resultsReader, GestureAuthority.shared()),
                         log = { message -> AppEventLog.log(message) },
-                        startedAtMillis = clickedAt,
-                        profileTag = {
-                            VillageProfileRepository.get(this@FloatingMenuService)
-                                .state.value.activeTag
-                        },
+                        startedAtMillis = scanStartedAt,
+                        profileTag = { planner.state.value.activeTag },
                         onPhase = { phase, detail ->
                             AppEventLog.log("auto-walls-ui phase=${phase.name} $detail")
                             scope.launch { setWallScanBusy(true, phase.label()) }
@@ -1350,6 +1545,13 @@ class FloatingMenuService : Service() {
                         config = autoWallsRepository.loadConfig(),
                         detail = "scan failed: ${e.message ?: e.javaClass.simpleName}"
                     )
+                }
+            }
+            if (session != null) {
+                when (val published = planner.publishScan(session, result)) {
+                    is VillageProfileRepository.ScanPublishResult.Rejected ->
+                        AppEventLog.log("auto-walls: planner evidence rejected: ${published.reason}")
+                    is VillageProfileRepository.ScanPublishResult.Accepted -> Unit
                 }
             }
             refreshAutoWalls()
@@ -1370,30 +1572,38 @@ class FloatingMenuService : Service() {
         }
     }
 
-    /** Manual diagnostic: read the wall list already on screen. */
+    /** Manual scan: read the wall list already on screen. */
     private fun startAutoWallsScan() = launchAutoWallsScan(runNow = false)
 
     /**
-     * One read-only diagnostic capture: three frames of the screen as it is,
-     * with the evidence written to `filesDir/diag/<id>/`.
+     * The device seam the trace scrolls through; null when nothing is bound.
+     */
+    private fun autoWallsTraceDevice(): WallDevice? {
+        val authority = sharedGestureAuthority ?: GestureAuthority.shared()
+        if (authority.wallTxnSessionId() != null) return null
+        return AutoWallsDevice(
+            engine = gameEngine,
+            reader = resultsReader,
+            gestureAuthority = authority,
+            sessionId = TRACE_SESSION_ID
+        )
+    }
+
+    /**
+     * Read-only scroll trace: walks the wall list viewport by viewport and
+     * records, per step, the measured panel, the swipe the production geometry
+     * dispatched, the dispatch result and the movement verdict.
      *
-     * This is the temporary Round 3.1 evidence mode. It deliberately has no
-     * gesture path at all: the capture runner can only read the screen, and a
-     * capture that cannot be trusted is reported as a failure instead of being
-     * "fixed" by touching the game.
+     * The only gesture it dispatches is the scanner's own `scan-scroll` list
+     * swipe through the shared GestureAuthority: it never selects a row, taps an
+     * upgrade, confirms a dialog or enables tapping.
      */
     private fun startDiagnosticScrollTrace() {
         if (diagJob?.isActive == true) {
             toast("A diagnostic capture is already running")
             return
         }
-        // Read-only scroll trace (Round 3.5 Stage D): it walks the wall list
-        // viewport by viewport and records, per step, the measured panel, the
-        // swipe the production geometry dispatched, the dispatch result and the
-        // movement verdict. The only gesture it dispatches is the scanner's own
-        // `scan-scroll` list swipe through the shared GestureAuthority: it never
-        // selects a row, taps an upgrade, confirms a dialog or enables tapping.
-        val status = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+        val status = controllerView?.findViewById<TextView>(R.id.tvWallTrace)
         status?.text = "SCROLL TRACE ACTIVE — read-only list traversal…"
         status?.setTextColor(Color.parseColor("#FBBF24"))
         hapticEvent()
@@ -1431,24 +1641,13 @@ class FloatingMenuService : Service() {
         }
     }
 
-    /** The device seam the trace scrolls through; null when nothing is bound. */
-    private fun autoWallsTraceDevice(): WallDevice? {
-        val authority = sharedGestureAuthority ?: GestureAuthority.shared()
-        if (authority.wallTxnSessionId() != null) return null
-        return AutoWallsDevice(
-            engine = gameEngine,
-            reader = resultsReader,
-            gestureAuthority = authority,
-            sessionId = TRACE_SESSION_ID
-        )
-    }
-
+    /** Developer-only capture (long-press on the trace row in a debug build). */
     private fun startDiagnosticCapture() {
         if (diagJob?.isActive == true) {
             toast("A diagnostic capture is already running")
             return
         }
-        val status = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+        val status = controllerView?.findViewById<TextView>(R.id.tvWallTrace)
         status?.text = "DIAG ACTIVE — capturing 3 frames (read-only, no gestures)…"
         status?.setTextColor(Color.parseColor("#FBBF24"))
         hapticEvent()
@@ -1462,7 +1661,7 @@ class FloatingMenuService : Service() {
                     imagesEnabled = images
                 ).run()
             }
-            val line = controllerView?.findViewById<TextView>(R.id.tvWallDiagStatus)
+            val line = controllerView?.findViewById<TextView>(R.id.tvWallTrace)
             val error = result.error
             if (error != null) {
                 line?.text = "DIAG FAILED — $error"
@@ -1470,7 +1669,6 @@ class FloatingMenuService : Service() {
                 toast("Diagnostic capture failed")
                 return@launch
             }
-            val session = result.session
             val write = result.write
             line?.text = "DIAG DONE — ${result.successfulCaptures}/3 usable" +
                 (write?.directoryPath?.let { " · $it" } ?: "")
@@ -1492,24 +1690,10 @@ class FloatingMenuService : Service() {
     private fun startAutoWallsRun() = launchAutoWallsScan(runNow = true)
 
     /**
-     * Opens the Village Planner from the floating controller (Agent 2).
-     * Launches MainActivity with an extra that opens the planner interface,
-     * preserving the active account in the shared VillageProfileRepository.
-     * Read-only: no wall taps, no upgrades, no confirmation gestures.
+     * A manual run of the Auto Walls 2.0 loop. The attack playback is parked
+     * through the same gate the taught wait screens use, the machine runs, and
+     * afterwards the attack resumes — or restarts if nothing was playing.
      */
-    private fun openVillagePlanner() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("open_village_planner", true)
-        }
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            toast("Could not open Village Planner")
-            AppEventLog.log("auto-walls: village planner open failed: ${e.message ?: e.javaClass.simpleName}")
-        }
-    }
-
     private fun dragListener(
         params: WindowManager.LayoutParams,
         kind: PlacementKind,
@@ -6705,19 +6889,6 @@ class FloatingMenuService : Service() {
     }
 
     companion object {
-        /** Immediate acknowledgement shown before the scan's first capture. */
-        private const val STARTING_SCAN_LABEL = "Starting scan..."
-        /** How many viewports a wall-list scroll trace may read before it must stop. */
-        private const val DIAG_SCROLL_TRACE_STEPS = 8
-
-        /**
-         * Session id the read-only scroll trace dispatches its swipes under.
-         * It is not a wall-upgrade transaction and never takes exclusive
-         * ownership; it exists so the GESTURE log names the trace's swipes
-         * distinctly from the scan's.
-         */
-        private const val TRACE_SESSION_ID = 0x5452ACE1L
-
         private const val PANEL_LANDSCAPE_W = 340
         private const val PANEL_LANDSCAPE_H = 300
         private const val PANEL_PORTRAIT_W = 320
@@ -6758,6 +6929,9 @@ class FloatingMenuService : Service() {
         private const val AUTO_OPEN_TIMEOUT_MS = 15_000L
         private const val AUTO_OPEN_NOTIFICATION_ID = 1002
         private const val EXTRA_MACRO_ID = "macro_id"
+        private const val STARTING_SCAN_LABEL = "Starting scan..."
+        private const val DIAG_SCROLL_TRACE_STEPS = 8
+        private const val TRACE_SESSION_ID = 0x5452ACE1L
 
         const val ACTION_PLAY = "com.clahbot.action.PLAY"
         const val ACTION_OPEN = "com.clahbot.action.OPEN"

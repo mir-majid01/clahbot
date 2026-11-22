@@ -122,23 +122,6 @@
                 </LinearLayout>
             </FrameLayout>
 
-            <!-- Always-visible entry to the read-only Village Planner. -->
-            <TextView
-                android:id="@+id/btnHeaderPlanner"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_segment_track"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:minWidth="62dp"
-                android:paddingHorizontal="8dp"
-                android:text="@string/village_planner_header"
-                android:textColor="#93C5FD"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
             <ImageButton
                 android:id="@+id/btnMinimize"
                 android:layout_width="40dp"
@@ -704,7 +687,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- AUTO WALLS 2.0 -->
+            <!-- AUTO WALLS / VILLAGE PROFILE -->
             <LinearLayout
                 android:id="@+id/wallsPanel"
                 android:layout_width="match_parent"
@@ -725,6 +708,7 @@
                         android:layout_height="wrap_content"
                         android:orientation="vertical">
 
+                        <!-- STATUS -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -739,13 +723,29 @@
                                 android:orientation="horizontal">
 
                                 <TextView
-                                    android:layout_width="0dp"
+                                    android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="Auto Walls 2.0"
+                                    android:text="Auto Walls"
                                     android:textColor="#E6EBF5"
-                                    android:textSize="12.5sp"
+                                    android:textSize="13sp"
                                     android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvWallStateChip"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:paddingHorizontal="7dp"
+                                    android:paddingVertical="2dp"
+                                    android:text="OFF"
+                                    android:textColor="#9FB0CF"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold" />
+
+                                <View
+                                    android:layout_width="0dp"
+                                    android:layout_height="1dp"
+                                    android:layout_weight="1" />
 
                                 <Switch
                                     android:id="@+id/wallSwitch"
@@ -754,29 +754,161 @@
                             </LinearLayout>
 
                             <TextView
-                                android:id="@+id/tvWallStatus"
+                                android:id="@+id/tvWallMode"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:ellipsize="end"
-                                android:maxLines="2"
-                                android:text="Scan the wall list while Clash is open"
-                                android:textColor="#94A3B8"
+                                android:text="Off · scanner idle"
+                                android:textColor="#9FB0CF"
                                 android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <!-- VILLAGE PROFILE -->
+                        <LinearLayout
+                            android:id="@+id/vpCard"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="28dp"
-                                android:layout_marginTop="8dp"
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal">
 
                                 <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="VILLAGE PROFILE"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold" />
+
+                                <ImageButton
+                                    android:id="@+id/vpMenu"
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                                    android:contentDescription="Profile actions"
+                                    android:padding="6dp"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_more" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/vpTag"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="No profile selected"
+                                    android:textColor="#9FB0CF"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/vpTownHall"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginEnd="6dp"
-                                    android:text="Pay with"
-                                    android:textColor="#94A3B8"
-                                    android:textSize="10.5sp" />
+                                    android:layout_marginStart="6dp"
+                                    android:paddingHorizontal="6dp"
+                                    android:paddingVertical="2dp"
+                                    android:text="TH?"
+                                    android:textColor="#9FB0CF"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold"
+                                    android:visibility="gone" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/vpVerification"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:paddingHorizontal="7dp"
+                                android:paddingVertical="2dp"
+                                android:text="PENDING"
+                                android:textColor="#FBBF24"
+                                android:textSize="9sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="7dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/vpVerifyTag"
+                                    android:layout_width="0dp"
+                                    android:layout_height="34dp"
+                                    android:layout_weight="1"
+                                    android:backgroundTint="#2563EB"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingStart="8dp"
+                                    android:paddingEnd="8dp"
+                                    android:text="Verify"
+                                    android:textAllCaps="false"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/vpImportJson"
+                                    android:layout_width="0dp"
+                                    android:layout_height="34dp"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:backgroundTint="#1B2742"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingStart="8dp"
+                                    android:paddingEnd="8dp"
+                                    android:text="Import JSON"
+                                    android:textAllCaps="false"
+                                    android:textColor="#E6EBF5"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- PAYMENT -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingBottom="5dp"
+                                android:text="PAY WITH"
+                                android:textColor="#94A3B8"
+                                android:textSize="9sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="30dp"
+                                android:background="#0D1526"
+                                android:orientation="horizontal"
+                                android:padding="2dp">
 
                                 <TextView
                                     android:id="@+id/btnWallModeGold"
@@ -795,7 +927,7 @@
                                     android:id="@+id/btnWallModeElixir"
                                     android:layout_width="0dp"
                                     android:layout_height="26dp"
-                                    android:layout_marginStart="4dp"
+                                    android:layout_marginStart="2dp"
                                     android:layout_weight="1"
                                     android:clickable="true"
                                     android:focusable="true"
@@ -809,7 +941,7 @@
                                     android:id="@+id/btnWallModeBoth"
                                     android:layout_width="0dp"
                                     android:layout_height="26dp"
-                                    android:layout_marginStart="4dp"
+                                    android:layout_marginStart="2dp"
                                     android:layout_weight="1"
                                     android:clickable="true"
                                     android:focusable="true"
@@ -819,11 +951,57 @@
                                     android:textSize="10.5sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- SAFETY -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
-                                android:layout_height="30dp"
-                                android:layout_marginTop="6dp"
+                                android:layout_height="24dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/tvWallSafety"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="Upgrade taps locked"
+                                    android:textColor="#4ADE80"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvTappingState"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:paddingHorizontal="7dp"
+                                    android:paddingVertical="2dp"
+                                    android:text="OFF"
+                                    android:textColor="#4ADE80"
+                                    android:textSize="9sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/tvWallSafetyBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Scans may scroll the wall list. No row is selected and no upgrade is tapped."
+                                android:textColor="#9FB0CF"
+                                android:textSize="9.5sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="34dp"
+                                android:layout_marginTop="4dp"
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal">
 
@@ -831,154 +1009,175 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Allow tapping"
+                                    android:text="Allow upgrade taps"
                                     android:textColor="#E6EBF5"
                                     android:textSize="11sp" />
 
                                 <Switch
                                     android:id="@+id/wallTappingSwitch"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="30dp" />
+                                    android:layout_height="28dp" />
                             </LinearLayout>
-
-                            <TextView
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:text="Off = no upgrade taps. A scan may still scroll the list to inspect it. On = the bot taps the wall rows it selected."
-                                android:textColor="#94A3B8"
-                                android:textSize="9.5sp" />
 
                             <LinearLayout
                                 android:id="@+id/wallTappingConfirm"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
+                                android:layout_marginTop="4dp"
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal"
-                                android:padding="8dp"
+                                android:padding="7dp"
                                 android:visibility="gone">
 
                                 <TextView
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Tapping lets the bot touch Clash. Enable it?"
+                                    android:text="Let AutoClash touch Clash and send upgrade taps?"
                                     android:textColor="#FCA5A5"
-                                    android:textSize="10sp" />
+                                    android:textSize="9.5sp" />
 
                                 <TextView
                                     android:id="@+id/btnTappingYes"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="26dp"
-                                    android:layout_marginStart="8dp"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:gravity="center"
-                                    android:paddingHorizontal="10dp"
-                                    android:text="Enable"
-                                    android:textColor="#FFFFFF"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/btnTappingNo"
                                     android:layout_width="wrap_content"
                                     android:layout_height="26dp"
                                     android:layout_marginStart="6dp"
                                     android:clickable="true"
                                     android:focusable="true"
                                     android:gravity="center"
-                                    android:paddingHorizontal="10dp"
+                                    android:paddingHorizontal="9dp"
+                                    android:text="Enable"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/btnTappingNo"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="26dp"
+                                    android:layout_marginStart="5dp"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:paddingHorizontal="9dp"
                                     android:text="Keep off"
                                     android:textColor="#E6EBF5"
-                                    android:textSize="10.5sp"
+                                    android:textSize="10sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- LATEST SCAN -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingBottom="3dp"
+                                android:text="LATEST SCAN"
+                                android:textColor="#94A3B8"
+                                android:textSize="9sp"
+                                android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/tvWallReport"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
                                 android:text="No scan yet"
-                                android:textColor="#94A3B8"
-                                android:textSize="10sp" />
+                                android:textColor="#9FB0CF"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/tvWallBuilders"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:text="Builders: unknown (no imported profile) - upgrades blocked"
-                                android:textColor="#FBBF24"
+                                android:layout_marginTop="2dp"
+                                android:text="Builders: unknown"
+                                android:textColor="#9FB0CF"
+                                android:textSize="9.5sp" />
+
+                            <TextView
+                                android:id="@+id/btnWallDiagToggle"
+                                android:layout_width="wrap_content"
+                                android:layout_height="30dp"
+                                android:gravity="center_vertical"
+                                android:text="View details"
+                                android:textColor="#60A5FA"
                                 android:textSize="10sp"
                                 android:textStyle="bold" />
 
-                            <!-- Read-only scroll trace. The trace status line is
-                                 the normal entry: it records movement and where
-                                 the swipe lands without adding another button.
-                                 The 3-frame image capture is developer-only and
-                                 lives behind a long-press in debug builds. -->
-                            <TextView
-                                android:id="@+id/tvWallDiagStatus"
+                            <LinearLayout
+                                android:id="@+id/wallDiag"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
-                                android:text="Tap for a read-only list scroll trace (never taps or upgrades)."
-                                android:textColor="#94A3B8"
-                                android:textSize="10sp" />
+                                android:orientation="vertical"
+                                android:visibility="gone">
+
+                                <TextView
+                                    android:id="@+id/tvWallTrace"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="30dp"
+                                    android:gravity="center_vertical"
+                                    android:text="Scroll trace"
+                                    android:textColor="#FBBF24"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvWallDiag"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:paddingTop="4dp"
+                                    android:textColor="#9FB0CF"
+                                    android:textSize="9.5sp"
+                                    android:lineSpacingExtra="2dp" />
+                            </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
                 </ScrollView>
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="36dp"
-                    android:layout_marginTop="4dp"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
                     android:orientation="horizontal">
 
                     <Button
                         android:id="@+id/btnWallScan"
                         android:layout_width="0dp"
-                        android:layout_height="36dp"
+                        android:layout_height="38dp"
                         android:layout_weight="1"
                         android:backgroundTint="#1B2742"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
+                        android:minWidth="0dp"
                         android:text="Scan screen"
                         android:textAllCaps="false"
                         android:textColor="#E6EBF5"
-                        android:textSize="11.5sp"
+                        android:textSize="11sp"
                         android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/btnWallRun"
                         android:layout_width="0dp"
-                        android:layout_height="36dp"
+                        android:layout_height="38dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
                         android:backgroundTint="#2563EB"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
+                        android:minWidth="0dp"
                         android:text="Run now"
                         android:textAllCaps="false"
                         android:textColor="#FFFFFF"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnOpenVillagePlanner"
-                        android:layout_width="0dp"
-                        android:layout_height="36dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:backgroundTint="#7C3AED"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="Village Planner"
-                        android:textAllCaps="false"
-                        android:textColor="#FFFFFF"
-                        android:textSize="11.5sp"
+                        android:textSize="11sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -986,10 +1185,31 @@
                     android:id="@+id/tvWallRunStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text=""
-                    android:textColor="#FBBF24"
-                    android:textSize="10sp"
+                    android:layout_marginTop="2dp"
+                    android:textColor="#94A3B8"
+                    android:textSize="9sp" />
+
+                <TextView
+                    android:id="@+id/tvScanHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Scan reads the screen you are on. Run now opens Build → Walls first."
+                    android:textColor="#6F83A6"
+                    android:textSize="8.5sp" />
+
+                <Button
+                    android:id="@+id/btnOpenPlanner"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
+                    android:backgroundTint="#152238"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Open Village Planner"
+                    android:textAllCaps="false"
+                    android:textColor="#9FB0CF"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
