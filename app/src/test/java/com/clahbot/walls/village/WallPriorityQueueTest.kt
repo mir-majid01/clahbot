@@ -182,6 +182,32 @@ class WallPriorityQueueTest {
     // --- eligibility gates --------------------------------------------------------
 
     @Test
+    fun `uncertain profile progress produces no eligible head`() {
+        val plan = plan(
+            rows = listOf(row(13, 4_000_000, count = 298)),
+            progress = WallProgress(uncertain = true),
+        )
+
+        assertNull(plan.head)
+        assertEquals(0, plan.eligibleCount)
+        assertTrue(plan.items.all { !it.eligible })
+        assertTrue(plan.items.all { item -> item.reasons.any { it.contains("uncertain") } })
+    }
+
+    @Test
+    fun `impossible verified history produces no eligible head`() {
+        val plan = plan(
+            rows = listOf(row(14, 4_000_000, count = 301)),
+            progress = WallProgress(verifiedUpgrades = mapOf(13 to 299)),
+        )
+
+        assertNull(plan.head)
+        assertEquals(0, plan.eligibleCount)
+        assertTrue(plan.items.all { !it.eligible })
+        assertTrue(plan.items.all { item -> item.reasons.any { it.contains("history") } })
+    }
+
+    @Test
     fun `a partial row is queued but ineligible`() {
         val plan = plan(rows = listOf(row(13, 4_000_000, state = WallRowState.PARTIAL)))
         val level13 = plan.items.first { it.level == 13 }

@@ -15,10 +15,14 @@ import com.clahbot.walls.WallRowState
  * A scan row may carry an aggregated count (the device showed `Wall x 300` for
  * a 298×13 + 2×14 inventory), so an exact per-level count is not required:
  * a row whose count is exactly explained by itself plus the following level's
- * expected pieces is accepted as [LevelStatus.AGGREGATED] and the absorbed
- * level is marked [LevelStatus.ABSORBED_BY_AGGREGATION]. Everything that
- * cannot be explained that way is a discrepancy and makes the progress
+ * expected pieces is accepted as [LevelStatus.AGGREGATED] and a level with no
+ * independent row is marked [LevelStatus.ABSORBED_BY_AGGREGATION]. Everything
+ * that cannot be explained that way is a discrepancy and makes the progress
  * [uncertain] — the display must never pretend to know which side is right.
+ *
+ * An unreadable `Wall x N` count is *not* converted into one piece. It stays
+ * [LevelStatus.COUNT_UNREADABLE], contributes no live pieces, and breaks
+ * coverage until a readable count is observed.
  *
  * This file touches no Android API, no device and no gesture: it only compares
  * numbers, so it is safe to build before physical verification completes.
@@ -44,13 +48,20 @@ enum class LevelStatus {
 
     /** Live pieces at a level the expected inventory says is exhausted. */
     UNEXPECTED_LEVEL,
+
+    /**
+     * An independently observed row exists at this level, but its `Wall x N`
+     * count was unreadable. The observed quantity is unknown: it contributes no
+     * pieces and must never be converted into a fabricated count.
+     */
+    COUNT_UNREADABLE,
 }
 
 data class LevelReconciliation(
     val level: Int,
     /** Pieces the profile model says should exist at this level now. */
     val expected: Int,
-    /** Pieces the scan read at this level, or null when the level was not seen. */
+    /** Pieces the scan read at this level; null when the level was not seen or its count was unreadable. */
     val liveDetected: Int?,
     /** Verified upgrades recorded FROM this level since the import. */
     val verifiedUpgrades: Int,
@@ -72,6 +83,16 @@ data class VillageReconciliation(
      * aggregation does not explain.
      */
     val uncertain: Boolean,
+    /** False when verified history exceeds the available source inventory. */
+    val historyConsistent: Boolean = true,
+    /** True when the persisted profile progress is not trustworthy. */
+    val profileProgressUncertain: Boolean = false,
+    /** Canonical profile tag this reconciliation was computed for. */
+    val villageTag: String? = null,
+    /** Exact live scan id this reconciliation was computed from. */
+    val scanId: Long = 0L,
+    /** Process-session identity of the live scan that produced the evidence. */
+    val sessionId: String? = null,
     /** Human-readable trail for the dashboard and device logs. */
     val notes: List<String>,
 ) {
@@ -80,7 +101,8 @@ data class VillageReconciliation(
             it.status == LevelStatus.LIVE_LOWER ||
                 it.status == LevelStatus.LIVE_HIGHER ||
                 it.status == LevelStatus.UNEXPECTED_LEVEL ||
-                it.status == LevelStatus.NOT_SEEN
+                it.status == LevelStatus.NOT_SEEN ||
+                it.status == LevelStatus.COUNT_UNREADABLE
         }
 }
 
@@ -101,16 +123,87 @@ object WallInventoryMath {
     fun verifiedFrom(progress: WallProgress): Map<Int, Int> =
         progress.verifiedUpgrades.filter { it.key >= 1 && it.value > 0 }
 
-    data class Expected(
-        /** Number of pieces expected now per level; zero-count levels are omitted. */
-        val counts: Map<Int, Int>,
+    /** Result of validating persisted progress and upgrade-history records. */
+    data class ProgressValidation(
+        val valid: Boolean,
         val notes: List<String>,
     )
 
     /**
+     * Validates persisted progress instead of silently discarding malformed
+     * entries. Invalid source levels or counts and malformed history records
+     * make the profile fail closed: progress becomes uncertain, the queue has
+     * no eligible head and authorization is refused.
+     */
+    fun validateProgress(
+        progress: WallProgress,
+        history: List<WallUpgradeRecord> = emptyList(),
+    ): ProgressValidation {
+        val notes = mutableListOf<String>()
+        for ((level, count) in progress.verifiedUpgrades) {
+            if (level < 1) {
+                notes += "persisted verified-upgrade level $level is invalid; expected a level of at least 1"
+            }
+            if (count <= 0) {
+                notes += "persisted verified-upgrade count for level $level is invalid; expected a positive count"
+            }
+        }
+        val seenEventIds = mutableSetOf<String>()
+        history.forEachIndexed { index, record ->
+            // Event ids are canonicalized before duplicate comparison so padded
+            // or whitespace-variant ids cannot bypass idempotency.
+            val eventId = record.eventId?.trim()
+            if (eventId.isNullOrBlank()) {
+                notes += "persisted upgrade history item ${index + 1} has no stable event id"
+            } else if (!seenEventIds.add(eventId)) {
+                notes += "persisted upgrade history item ${index + 1} repeats event id $eventId"
+            }
+            if (record.fromLevel < 1) {
+                notes += "persisted upgrade history item ${index + 1} has invalid source level ${record.fromLevel}"
+            }
+            if (record.cost < 0L) {
+                notes += "persisted upgrade history item ${index + 1} has a negative cost"
+            }
+            val currency: String? = record.currency
+            if (currency != "gold" && currency != "elixir") {
+                notes += "persisted upgrade history item ${index + 1} has unsupported currency '$currency'"
+            }
+            if (record.atMillis < 0L) {
+                notes += "persisted upgrade history item ${index + 1} has a negative timestamp"
+            }
+            val verification: String? = record.verification
+            if (
+                verification.isNullOrBlank() ||
+                (!verification.startsWith(WallUpgradeRecord.VERIFIED_PREFIX) &&
+                    !verification.startsWith(WallUpgradeRecord.UNVERIFIED_PREFIX))
+            ) {
+                notes += "persisted upgrade history item ${index + 1} has an invalid verification verdict"
+            }
+        }
+        return ProgressValidation(notes.isEmpty(), notes.toList())
+    }
+
+    data class Expected(
+        /** Number of pieces expected now per level; zero-count levels are omitted. */
+        val counts: Map<Int, Int>,
+        val notes: List<String>,
+        /**
+         * False when verified history claims more upgrades away from a level
+         * than the imported inventory plus arrivals from the level below can
+         * supply. The bounded counts never exceed the imported total, and this
+         * state is never treated as consistent.
+         */
+        val historyConsistent: Boolean,
+    )
+
+    /**
      * Imported inventory minus verified upgrades away from a level, plus
-     * verified upgrades arriving from the level below. Results are clamped at
-     * zero and the clamp is explained in [Expected.notes].
+     * verified upgrades arriving from the level below. Verified history is
+     * bounded by the pieces actually available at each level: an impossible
+     * upgrade never promotes a phantom piece into the next level. The result is
+     * therefore never larger than the imported wall total, and any impossible
+     * history is explicitly marked inconsistent instead of being normalized
+     * into an apparently valid inventory.
      */
     fun expectedAfterVerified(
         village: NormalizedVillage,
@@ -119,20 +212,75 @@ object WallInventoryMath {
         val imported = importedByLevel(village)
         val verified = verifiedFrom(progress)
         val levels = (imported.keys + verified.keys + verified.keys.map { it + 1 }).toSortedSet()
-        val notes = mutableListOf<String>()
+        val validation = validateProgress(progress)
+        val notes = validation.notes.toMutableList()
         val counts = linkedMapOf<Int, Int>()
+        var historyConsistent = validation.valid
+        // Upgrades actually applied by the bounded model. Only these can become
+        // "arrivals" for the next level, so impossible upgrades cannot create
+        // extra pieces higher in the village.
+        val boundedAway = linkedMapOf<Int, Int>()
+        var incoming = 0
         for (level in levels) {
             val from = imported[level] ?: 0
-            val promotedAway = verified[level] ?: 0
-            val promotedIn = verified[level - 1] ?: 0
-            val raw = from - promotedAway + promotedIn
-            if (raw < 0) {
-                notes += "verified history exceeds the imported inventory at level $level; clamped to 0"
+            val requestedAway = verified[level] ?: 0
+            val available = from.toLong() + incoming.toLong()
+            if (requestedAway > available) {
+                historyConsistent = false
+                notes += "verified history exceeds the imported inventory at level $level; " +
+                    "impossible upgrades are not counted as arrivals"
             }
-            val clamped = raw.coerceAtLeast(0)
-            if (clamped > 0) counts[level] = clamped
+            val applied =
+                if (available < requestedAway.toLong()) available.toInt() else requestedAway
+            boundedAway[level] = applied
+            val raw = from - applied + incoming
+            incoming = applied
+            if (raw > 0) counts[level] = raw
         }
-        return Expected(counts, notes)
+        return Expected(counts, notes, historyConsistent)
+    }
+
+    /**
+     * True when one more verified upgrade away from [fromLevel] is physically
+     * possible. The source level must actually have at least one piece left in
+     * the bounded expected inventory.
+     */
+    fun canApplyVerifiedUpgrade(
+        village: NormalizedVillage,
+        progress: WallProgress,
+        fromLevel: Int,
+    ): Boolean {
+        if (fromLevel < 1) return false
+        val expected = expectedAfterVerified(village, progress)
+        if (!expected.historyConsistent) return false
+        return (expected.counts[fromLevel] ?: 0) > 0
+    }
+
+    /**
+     * Maximum wall level for a given Town Hall level, based on validated
+     * Clash of Clans game data. Returns null when the TH level is unknown or
+     * outside the supported range. Never hardcodes TH17 values for every
+     * account — the account's own imported TH level is used.
+     */
+    fun maxWallLevelForTownHall(townHallLevel: Int): Int? = when (townHallLevel) {
+        1 -> 1
+        2 -> 2
+        3 -> 3
+        4 -> 4
+        5 -> 5
+        6 -> 6
+        7 -> 7
+        8 -> 8
+        9 -> 9
+        10 -> 10
+        11 -> 11
+        12 -> 12
+        13 -> 14
+        14 -> 15
+        15 -> 16
+        16 -> 17
+        17 -> 18
+        else -> null
     }
 }
 
@@ -147,7 +295,10 @@ object WallReconciliation {
      * @param scanComplete true only when the scan reached the bottom of the
      *   list (the scanner's verified bottom detection), false for partial
      *   scans and safety aborts.
+     * @param importedAtMillis retained for source compatibility. Staleness is
+     *   derived from the export's own timestamp, never from local import time.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun reconcile(
         village: NormalizedVillage,
         progress: WallProgress,
@@ -156,13 +307,21 @@ object WallReconciliation {
         nowMillis: Long,
         scanComplete: Boolean,
         staleAfterMillis: Long = DEFAULT_STALE_AFTER_MILLIS,
+        villageTag: String? = null,
+        scanId: Long = 0L,
+        sessionId: String? = null,
     ): VillageReconciliation {
         val expected = WallInventoryMath.expectedAfterVerified(village, progress)
         val notes = expected.notes.toMutableList()
 
-        val stale = staleAfterMillis >= 0 && nowMillis - importedAtMillis > staleAfterMillis
-        if (stale) {
-            notes += "imported export is stale (age ${ageLabel(nowMillis - importedAtMillis)}; " +
+        val exportedAtMillis = village.exportTimestampMillis
+        val exportAgeMillis = nowMillis - exportedAtMillis
+        val futureTimestamp = exportAgeMillis < -VillageExportParser.MAX_FUTURE_CLOCK_SKEW_MILLIS
+        val stale = futureTimestamp || (staleAfterMillis >= 0 && exportAgeMillis > staleAfterMillis)
+        if (futureTimestamp) {
+            notes += "imported export timestamp is in the future (${ageLabel(-exportAgeMillis)} ahead)"
+        } else if (stale) {
+            notes += "imported export is stale (age ${ageLabel(exportAgeMillis)}; " +
                 "threshold ${ageLabel(staleAfterMillis)})"
         }
 
@@ -172,6 +331,7 @@ object WallReconciliation {
         }
 
         val liveByLevel = sortedMapOf<Int, Int>()
+        val observedLevels = sortedSetOf<Int>()
         var liveTotal = 0
         for (row in scanRows) {
             if (row.state != WallRowState.IDENTIFIED) {
@@ -184,14 +344,23 @@ object WallReconciliation {
                 notes += "row '${row.id}' has no readable wall level"
                 continue
             }
+            observedLevels += row.level
             val count = row.count
             if (count == null) {
+                // Unknown is not one. The row is observed evidence, but it
+                // contributes no piece to the live inventory.
                 coverageComplete = false
-                notes += "row at level ${row.level} has no wall count; counted as one piece"
+                notes += "row '${row.id}' at level ${row.level} has no wall count; the live quantity is unknown"
+                continue
             }
-            val pieces = (count ?: 1).coerceAtLeast(1)
-            liveByLevel[row.level] = (liveByLevel[row.level] ?: 0) + pieces
-            liveTotal += pieces
+            if (count <= 0) {
+                // A zero/negative OCR count cannot be coerced to one either.
+                coverageComplete = false
+                notes += "row '${row.id}' at level ${row.level} has an invalid wall count ($count); the live quantity is unknown"
+                continue
+            }
+            liveByLevel[row.level] = (liveByLevel[row.level] ?: 0) + count
+            liveTotal += count
         }
 
         // First pass: raw comparisons.
@@ -199,19 +368,30 @@ object WallReconciliation {
         for ((level, expectedCount) in expected.counts) {
             val live = liveByLevel[level]
             raw[level] = when {
-                live == null -> if (expectedCount > 0) LevelStatus.NOT_SEEN else LevelStatus.MATCH
-                live < expectedCount -> LevelStatus.LIVE_LOWER
-                live == expectedCount -> LevelStatus.MATCH
-                expectedCount == 0 -> LevelStatus.UNEXPECTED_LEVEL
-                else -> LevelStatus.LIVE_HIGHER
+                live != null && live < expectedCount -> LevelStatus.LIVE_LOWER
+                live != null && live == expectedCount -> LevelStatus.MATCH
+                live != null && expectedCount == 0 -> LevelStatus.UNEXPECTED_LEVEL
+                live != null -> LevelStatus.LIVE_HIGHER
+                expectedCount > 0 -> LevelStatus.NOT_SEEN
+                else -> LevelStatus.MATCH
             }
         }
         for (level in liveByLevel.keys) {
             if (expected.counts[level] == null) raw[level] = LevelStatus.UNEXPECTED_LEVEL
         }
+        // A level with an observed row but no readable count stays unknown.
+        for (level in observedLevels) {
+            if (liveByLevel.containsKey(level)) continue
+            raw[level] = if (expected.counts.containsKey(level)) {
+                LevelStatus.COUNT_UNREADABLE
+            } else {
+                LevelStatus.UNEXPECTED_LEVEL
+            }
+        }
 
         // Second pass: aggregation tolerance. A row whose count exceeds this
-        // level by exactly the following level's expected pieces covers both.
+        // level by exactly the following level's expected pieces covers both,
+        // but only a level with no independently observed row may be absorbed.
         val absorbed = mutableSetOf<Int>()
         val aggregated = mutableSetOf<Int>()
         for ((level, status) in raw.toList()) {
@@ -223,8 +403,9 @@ object WallReconciliation {
             val covered = mutableListOf<Int>()
             var cursor = level + 1
             while (excess > 0) {
-                val nextExpected = expected.counts[cursor] ?: break
-                if (absorbed.contains(cursor)) break
+                val nextExpected = expected.counts[cursor]
+                if (nextExpected == null || nextExpected <= 0) break
+                if (absorbed.contains(cursor) || observedLevels.contains(cursor)) break
                 when {
                     nextExpected == excess -> {
                         covered += cursor
@@ -250,7 +431,7 @@ object WallReconciliation {
             if (raw[level] == LevelStatus.LIVE_HIGHER) raw[level] = LevelStatus.AGGREGATED
         }
 
-        val levels = (expected.counts.keys + liveByLevel.keys).sorted().map { level ->
+        val levels = (expected.counts.keys + observedLevels).sorted().map { level ->
             LevelReconciliation(
                 level = level,
                 expected = expected.counts[level] ?: 0,
@@ -265,7 +446,8 @@ object WallReconciliation {
             it.status == LevelStatus.LIVE_LOWER ||
                 it.status == LevelStatus.LIVE_HIGHER ||
                 it.status == LevelStatus.UNEXPECTED_LEVEL ||
-                it.status == LevelStatus.NOT_SEEN
+                it.status == LevelStatus.NOT_SEEN ||
+                it.status == LevelStatus.COUNT_UNREADABLE
         }
         if (liveTotal != expectedTotal) {
             notes += "total pieces differ: expected $expectedTotal, live $liveTotal"
@@ -273,8 +455,8 @@ object WallReconciliation {
         if (scanRows.isEmpty()) {
             notes += "the scan read no wall rows"
         }
-        val uncertain = !coverageComplete || stale || hardIssues ||
-            liveTotal != expectedTotal || scanRows.isEmpty()
+        val uncertain = !coverageComplete || stale || hardIssues || progress.uncertain ||
+            !expected.historyConsistent || liveTotal != expectedTotal || scanRows.isEmpty()
 
         return VillageReconciliation(
             levels = levels,
@@ -284,6 +466,11 @@ object WallReconciliation {
             coverageComplete = coverageComplete,
             staleImport = stale,
             uncertain = uncertain,
+            historyConsistent = expected.historyConsistent,
+            profileProgressUncertain = progress.uncertain,
+            villageTag = villageTag,
+            scanId = scanId,
+            sessionId = sessionId,
             notes = notes.toList(),
         )
     }

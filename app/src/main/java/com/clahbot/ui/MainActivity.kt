@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -128,8 +129,6 @@ import com.clahbot.ui.theme.ReadyGreen
 import com.clahbot.ui.theme.RecordRed
 import com.clahbot.ui.theme.SurfaceRaised
 import com.clahbot.ui.theme.TextMuted
-import com.clahbot.ui.villageplanner.VillagePlannerScreen
-import com.clahbot.ui.villageplanner.VillagePlannerViewModel
 import com.clahbot.util.PermissionHelper
 import com.clahbot.util.Plural
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +144,7 @@ class MainActivity : ComponentActivity() {
 
     private val historyRequests = kotlinx.coroutines.flow.MutableStateFlow(0)
     private val permissionRefresh = kotlinx.coroutines.flow.MutableStateFlow(0)
+    private val plannerRequests = kotlinx.coroutines.flow.MutableStateFlow(PlannerRequest())
 
     private val viewModel: MainViewModel by viewModels {
         object : ViewModelProvider.Factory {
@@ -166,39 +166,32 @@ class MainActivity : ComponentActivity() {
             com.clahbot.update.UpdateNotifier.checkAndNotify(this@MainActivity)
         }
         val startWithHistory = intent?.getBooleanExtra(EXTRA_OPEN_HISTORY, false) == true
-        val startWithPlanner = intent?.getBooleanExtra(EXTRA_OPEN_VILLAGE_PLANNER, false) == true
+
+        // The controller may have started us directly with a planner action.
+        readPlannerRequest(intent)?.let { plannerRequests.value = it }
 
         setContent {
             val settings by SettingsStore.get(this).settings.collectAsState()
             val historyRequest by historyRequests.collectAsState()
             val permissionsTick by permissionRefresh.collectAsState()
-            // Closing the planner returns to the dashboard in this same activity
-            // instead of finishing it, so the app never drops straight to the
-            // launcher when the planner was opened over a running dashboard.
-            var plannerOpen by remember(startWithPlanner) {
-                mutableStateOf(startWithPlanner)
-            }
+            val plannerRequest by plannerRequests.collectAsState()
             AutoClashTheme(settings.theme) {
-                if (plannerOpen) {
-                    VillagePlannerScreen(
-                        viewModel = VillagePlannerViewModel(application),
-                        onClose = { plannerOpen = false }
-                    )
-                } else {
-                    DashboardScreen(
-                        viewModel = viewModel,
-                        startWithHistory = startWithHistory,
-                        historyRequest = historyRequest,
-                        permissionRefresh = permissionsTick,
-                        onStartController = { startController() },
-                        onPlayMacro = { macro -> playMacro(macro) },
-                        onShareMacro = { macro -> shareMacro(macro) },
-                        onOpenSettings = {
-                            startActivity(Intent(this, SettingsActivity::class.java))
-                        },
-                        onRequestNotificationPermission = { requestNotificationsIfNeeded() }
-                    )
-                }
+                DashboardScreen(
+                    viewModel = viewModel,
+                    startWithHistory = startWithHistory,
+                    historyRequest = historyRequest,
+                    permissionRefresh = permissionsTick,
+                    onStartController = { startController() },
+                    onPlayMacro = { macro -> playMacro(macro) },
+                    onShareMacro = { macro -> shareMacro(macro) },
+                    onOpenSettings = {
+                        startActivity(Intent(this, SettingsActivity::class.java))
+                    },
+                    onRequestNotificationPermission = { requestNotificationsIfNeeded() },
+                    plannerAction = plannerRequest.action,
+                    plannerTag = plannerRequest.tag,
+                    plannerRequestId = plannerRequest.id,
+                )
             }
         }
     }
@@ -209,9 +202,27 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_HISTORY, false)) {
             historyRequests.value++
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_VILLAGE_PLANNER, false)) {
-            recreate()
-        }
+        readPlannerRequest(intent)?.let { plannerRequests.value = it }
+    }
+
+    /**
+     * One planner navigation request. The id changes per intent so the same
+     * action (for example Verify pressed twice from the floating controller)
+     * still runs again on an already-open dashboard.
+     */
+    private data class PlannerRequest(
+        val action: String? = null,
+        val tag: String? = null,
+        val id: Long = 0L,
+    )
+
+    private fun readPlannerRequest(intent: Intent?): PlannerRequest? {
+        val action = intent?.getStringExtra(EXTRA_PLANNER_ACTION) ?: return null
+        return PlannerRequest(
+            action = action,
+            tag = intent.getStringExtra(EXTRA_PLANNER_TAG),
+            id = System.nanoTime(),
+        )
     }
 
     override fun onResume() {
@@ -290,7 +301,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_HISTORY = "open_history"
-        const val EXTRA_OPEN_VILLAGE_PLANNER = "open_village_planner"
+        const val EXTRA_OPEN_PLANNER = "open_planner"
+        const val EXTRA_PLANNER_ACTION = "planner_action"
+        const val EXTRA_PLANNER_TAG = "planner_tag"
     }
 }
 
@@ -335,7 +348,10 @@ fun DashboardScreen(
     onPlayMacro: (Macro) -> Unit,
     onShareMacro: (Macro) -> Unit,
     onOpenSettings: () -> Unit,
-    onRequestNotificationPermission: () -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    plannerAction: String? = null,
+    plannerTag: String? = null,
+    plannerRequestId: Long = 0L,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -343,6 +359,7 @@ fun DashboardScreen(
     val sessionRepository = remember { SessionRepository.get(context) }
     val recoveryRepository = remember { RecoveryRepository.get(context) }
     val autoWalls2Repository = remember { com.clahbot.walls.AutoWallsRepository.get(context) }
+    val villageProfileRepository = remember { com.clahbot.walls.village.VillageProfileRepository.get(context) }
     val settingsStore = remember { SettingsStore.get(context) }
     val dashboardSettings by settingsStore.settings.collectAsState()
     val attacks by attackRepository.records.collectAsState()
@@ -755,6 +772,13 @@ fun DashboardScreen(
         }
     }
 
+    val dashboardListState = rememberLazyListState()
+    // The planner is the ninth card in this list (index 8, after header, game,
+    // setup, rules, triggers, activity and Auto Walls). A controller request
+    // must land on it instead of silently running off-screen.
+    LaunchedEffect(plannerRequestId) {
+        if (plannerAction != null) dashboardListState.animateScrollToItem(8)
+    }
     if (showHistory) {
         HistoryScreen(
             sessions = visibleSessions,
@@ -777,6 +801,7 @@ fun DashboardScreen(
             contentAlignment = Alignment.TopCenter
         ) {
         LazyColumn(
+            state = dashboardListState,
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(max = 720.dp)
@@ -852,6 +877,14 @@ fun DashboardScreen(
                 com.clahbot.ui.dashboard.AcAutoWalls2Section(
                     repository = autoWalls2Repository,
                     scope = scope
+                )
+            }
+            item {
+                com.clahbot.ui.dashboard.AcVillagePlannerSection(
+                    repository = villageProfileRepository,
+                    plannerAction = plannerAction,
+                    plannerTag = plannerTag,
+                    plannerRequestId = plannerRequestId,
                 )
             }
             item {

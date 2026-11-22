@@ -16,6 +16,8 @@ import com.google.gson.JsonPrimitive
  *   the pinned identifiers in [BuildingIds].
  * - Tolerates optional fields and missing sections (a wall-less account is a
  *   valid village), but rejects malformed structure with precise errors.
+ * - When a reference clock is supplied, rejects an export timestamp that is
+ *   materially in the future; a small clock skew is accepted.
  * - Never mutates the original JSON text; [ParsedVillage.originalJson] is the
  *   input verbatim.
  *
@@ -25,6 +27,12 @@ object VillageExportParser {
 
     /** Bump when the normalized representation changes. */
     const val PARSER_VERSION = 1
+
+    /** Clash player tags contain exactly nine letters or digits after '#'. */
+    private const val PLAYER_TAG_BODY_LENGTH = 9
+
+    /** Maximum accepted difference between the device clock and export time. */
+    const val MAX_FUTURE_CLOCK_SKEW_MILLIS: Long = 5L * 60L * 1_000L
 
     sealed interface Result {
         data class Success(val village: ParsedVillage) : Result
@@ -55,7 +63,12 @@ object VillageExportParser {
     /** Free-text sections the parser tolerates but does not interpret. */
     private val FREEFORM_SECTIONS = listOf("boosts")
 
-    fun parse(raw: String): Result {
+    /**
+     * Parses one export. When [nowMillis] is supplied, an export timestamp
+     * more than [MAX_FUTURE_CLOCK_SKEW_MILLIS] ahead of that clock is
+     * rejected instead of being treated as a fresh snapshot.
+     */
+    fun parse(raw: String, nowMillis: Long? = null): Result {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
 
@@ -85,7 +98,21 @@ object VillageExportParser {
                 if (!trimmed.startsWith("#") || trimmed.length < 2) {
                     errors += "field 'tag' must be a player tag starting with '#' (got \"$trimmed\")"
                     null
-                } else trimmed
+                } else {
+                    val canonical = PlayerTags.normalize(trimmed)
+                    when {
+                        canonical == null -> {
+                            errors += "field 'tag' must contain player-tag characters (got \"$trimmed\")"
+                            null
+                        }
+                        canonical.length != PLAYER_TAG_BODY_LENGTH + 1 -> {
+                            errors += "field 'tag' must contain exactly $PLAYER_TAG_BODY_LENGTH " +
+                                "player-tag characters (got \"$trimmed\")"
+                            null
+                        }
+                        else -> canonical
+                    }
+                }
             }
         }
 
@@ -105,7 +132,16 @@ object VillageExportParser {
                 if (value <= 0) {
                     errors += "field 'timestamp' must be a positive epoch-seconds value (got $value)"
                     null
-                } else value
+                } else {
+                    val valueMillis = value.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
+                    val tooFarInFuture = nowMillis != null && valueMillis > nowMillis &&
+                        valueMillis - nowMillis > MAX_FUTURE_CLOCK_SKEW_MILLIS
+                    if (tooFarInFuture) {
+                        errors += "field 'timestamp' is too far in the future (got $value; " +
+                            "maximum clock skew ${MAX_FUTURE_CLOCK_SKEW_MILLIS}ms)"
+                        null
+                    } else value
+                }
             }
         }
 
@@ -113,14 +149,14 @@ object VillageExportParser {
         val sections = mutableMapOf<String, List<VillageItemRef>>()
         for (name in ITEM_ARRAY_SECTIONS) {
             val element = obj.get(name) ?: continue
-            val items = parseItemSection(name, element, errors, warnings) ?: continue
+            val items = parseItemSection(name, element, errors) ?: continue
             sections[name] = items
         }
 
         // --- bare id array sections -------------------------------------------------
         for (name in ID_ARRAY_SECTIONS) {
             val element = obj.get(name) ?: continue
-            val items = parseIdSection(name, element, errors, warnings) ?: continue
+            val items = parseIdSection(name, element, errors) ?: continue
             if (items.isNotEmpty()) sections[name] = items
         }
 
@@ -178,7 +214,6 @@ object VillageExportParser {
         name: String,
         element: JsonElement,
         errors: MutableList<String>,
-        warnings: MutableList<String>,
     ): List<VillageItemRef>? {
         if (!element.isJsonArray) {
             errors += "section '$name' must be an array, found ${describe(element)}"
@@ -237,7 +272,6 @@ object VillageExportParser {
         name: String,
         element: JsonElement,
         errors: MutableList<String>,
-        warnings: MutableList<String>,
     ): List<VillageItemRef>? {
         if (!element.isJsonArray) {
             errors += "section '$name' must be an array, found ${describe(element)}"

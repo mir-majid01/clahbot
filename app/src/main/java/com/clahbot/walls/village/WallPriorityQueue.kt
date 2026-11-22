@@ -30,6 +30,12 @@ data class WallQueueItem(
     val confidence: Float,
     /** Completeness of that row, when one was seen at all. */
     val rowState: WallRowState?,
+    /** Exact scan row used as the source for this level's observed values. */
+    val sourceCandidateId: String? = null,
+    /** List position of that exact source row, used for full identity checks. */
+    val sourceListIndex: Int? = null,
+    /** Displayed piece count of that exact source row, when readable. */
+    val sourceCount: Int? = null,
     /** True only when every preference check passed. */
     val eligible: Boolean,
     /** Why this level cannot be tapped yet; empty when [eligible]. */
@@ -50,6 +56,8 @@ data class WallQueueItem(
 data class WallQueuePlan(
     val villageTag: String,
     val scanId: Long,
+    /** Process-session identity of the live scan that produced this plan. */
+    val sessionId: String = "",
     val items: List<WallQueueItem>,
     val head: WallQueueItem?,
     /** Live levels the imported inventory does not contain; never queued. */
@@ -89,6 +97,7 @@ object WallPriorityQueue {
         scanRows: List<WallCandidate> = emptyList(),
         selection: WallSelectionConfig = WallSelectionConfig(),
         scanId: Long = 0L,
+        sessionId: String = "",
         preferredLevels: List<Int> = emptyList(),
     ): WallQueuePlan {
         val notes = mutableListOf<String>()
@@ -100,6 +109,9 @@ object WallPriorityQueue {
         }
         if (progress.uncertain) {
             notes += "profile progress is marked uncertain; reconcile the export before upgrading"
+        }
+        if (!expected.historyConsistent) {
+            notes += "verified upgrade history exceeds the imported inventory; progress is inconsistent"
         }
         if (scanRows.isEmpty()) {
             notes += "no live rows in this scan: no price is known, so nothing can be authorized"
@@ -128,6 +140,12 @@ object WallPriorityQueue {
                 val confidence = row?.confidence ?: 0f
                 val reasons = mutableListOf<String>()
 
+                if (progress.uncertain) {
+                    reasons += "profile progress is marked uncertain; reconcile the export before upgrading"
+                }
+                if (!expected.historyConsistent) {
+                    reasons += "verified upgrade history exceeds the imported inventory; progress is inconsistent"
+                }
                 if (row == null) {
                     reasons += "level $level still has $remaining piece(s) but the scan showed no row for it"
                 } else {
@@ -153,6 +171,9 @@ object WallPriorityQueue {
                     currency = currency,
                     confidence = confidence,
                     rowState = state,
+                    sourceCandidateId = row?.id,
+                    sourceListIndex = row?.listIndex,
+                    sourceCount = row?.count,
                     eligible = reasons.isEmpty(),
                     reasons = reasons.toList(),
                 )
@@ -204,6 +225,7 @@ object WallPriorityQueue {
         val plan = WallQueuePlan(
             villageTag = village.tag,
             scanId = scanId,
+            sessionId = sessionId,
             items = queue,
             head = orderedEligible.firstOrNull(),
             unexpectedLevels = unexpected,

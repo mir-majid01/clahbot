@@ -2,8 +2,10 @@ package com.clahbot.walls.village
 
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallRowState
+import com.clahbot.walls.WallSelectionConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,11 +48,12 @@ class WallReconciliationTest {
         rows: List<WallCandidate>,
         progress: WallProgress = WallProgress(),
         scanComplete: Boolean = true,
-        importedAt: Long = 0L,
-        now: Long = 1_000L,
+        importedAt: Long = th13.timestamp * 1_000L,
+        now: Long = th13.timestamp * 1_000L + 1_000L,
         staleAfter: Long = WallReconciliation.DEFAULT_STALE_AFTER_MILLIS,
+        village: NormalizedVillage = th13,
     ) = WallReconciliation.reconcile(
-        village = th13,
+        village = village,
         progress = progress,
         scanRows = rows,
         importedAtMillis = importedAt,
@@ -167,23 +170,105 @@ class WallReconciliationTest {
     }
 
     @Test
-    fun `an unreadable count keeps coverage but is noted`() {
+    fun `an unreadable count is unknown and is never fabricated as one piece`() {
         val result = reconcile(listOf(row(13, null), row(14, 2)))
 
         assertTrue(result.uncertain)
         assertFalse(result.coverageComplete)
-        assertTrue(result.notes.any { it.contains("no wall count") })
-        // The unreadable row still counts as one piece, never as zero.
-        assertEquals(3, result.liveDetectedTotal)
+        assertTrue(result.notes.any { it.contains("has no wall count") })
+
+        val level13 = result.levels.first { it.level == 13 }
+        assertEquals(LevelStatus.COUNT_UNREADABLE, level13.status)
+        assertNull(level13.liveDetected)
+
+        // Only the readable level-14 pair contributes live evidence.
+        assertEquals(2, result.liveDetectedTotal)
+        assertEquals(300, result.expectedTotal)
+        assertTrue(result.hasDiscrepancy)
     }
 
     @Test
-    fun `a stale import is uncertain`() {
+    fun `invalid negative and zero counts are not fabricated or aggregated over`() {
+        val negative = reconcile(listOf(row(13, -3), row(14, 2)))
+        assertTrue(negative.uncertain)
+        assertFalse(negative.coverageComplete)
+        assertEquals(LevelStatus.COUNT_UNREADABLE, negative.levels.first { it.level == 13 }.status)
+        assertNull(negative.levels.first { it.level == 13 }.liveDetected)
+        assertEquals(2, negative.liveDetectedTotal)
+        assertTrue(
+            negative.levels.none { it.status == LevelStatus.ABSORBED_BY_AGGREGATION },
+        )
+
+        val zero = reconcile(listOf(row(13, 300), row(14, 0)))
+        assertTrue(zero.uncertain)
+        assertFalse(zero.coverageComplete)
+        assertEquals(LevelStatus.LIVE_HIGHER, zero.levels.first { it.level == 13 }.status)
+        assertEquals(LevelStatus.COUNT_UNREADABLE, zero.levels.first { it.level == 14 }.status)
+        assertNull(zero.levels.first { it.level == 14 }.liveDetected)
+        assertTrue(
+            zero.levels.none { it.status == LevelStatus.ABSORBED_BY_AGGREGATION },
+        )
+        assertEquals(300, zero.liveDetectedTotal)
+    }
+
+    @Test
+    fun `an independent live row is never erased by an aggregated neighbour row`() {
+        // Level 13 shows 300 pieces, the exact aggregate that covers the two
+        // expected level-14 pieces. The independent level-14 row must remain a
+        // LIVE_LOWER observation, not an ABSORBED_BY_AGGREGATION overwrite.
+        val result = reconcile(listOf(row(13, 300), row(14, 1)))
+
+        val level13 = result.levels.first { it.level == 13 }
+        val level14 = result.levels.first { it.level == 14 }
+        assertEquals(LevelStatus.LIVE_HIGHER, level13.status)
+        assertEquals(LevelStatus.LIVE_LOWER, level14.status)
+        assertTrue(
+            result.levels.none { it.status == LevelStatus.ABSORBED_BY_AGGREGATION },
+        )
+        assertTrue(result.hasDiscrepancy)
+        assertTrue(result.uncertain)
+        assertEquals(301, result.liveDetectedTotal)
+    }
+
+    @Test
+    fun `an independent unreadable row also prevents aggregation overwrite`() {
+        val result = reconcile(listOf(row(13, 300), row(14, null)))
+
+        val level13 = result.levels.first { it.level == 13 }
+        val level14 = result.levels.first { it.level == 14 }
+        assertEquals(LevelStatus.LIVE_HIGHER, level13.status)
+        assertEquals(LevelStatus.COUNT_UNREADABLE, level14.status)
+        assertTrue(
+            result.levels.none { it.status == LevelStatus.ABSORBED_BY_AGGREGATION },
+        )
+        assertFalse(result.coverageComplete)
+        assertTrue(result.uncertain)
+        assertNull(level14.liveDetected)
+        assertEquals(300, result.liveDetectedTotal)
+    }
+
+    @Test
+    fun `an aggregate row is still tolerated when the next level has no independent row`() {
+        val result = reconcile(listOf(row(13, 300)))
+
+        assertFalse(result.uncertain)
+        assertTrue(result.coverageComplete)
+        assertEquals(LevelStatus.AGGREGATED, result.levels.first { it.level == 13 }.status)
+        assertEquals(
+            LevelStatus.ABSORBED_BY_AGGREGATION,
+            result.levels.first { it.level == 14 }.status,
+        )
+        assertEquals(300, result.liveDetectedTotal)
+    }
+
+    @Test
+    fun `a stale export is uncertain even when it was imported just now`() {
         val day = 24L * 60L * 60L * 1000L
+        val exportAt = th13.timestamp * 1_000L
         val result = reconcile(
             rows = listOf(row(13, 298), row(14, 2)),
-            importedAt = 0L,
-            now = 2 * day,
+            importedAt = exportAt + 2 * day,
+            now = exportAt + 2 * day,
         )
 
         assertTrue(result.staleImport)
@@ -192,14 +277,29 @@ class WallReconciliationTest {
     }
 
     @Test
-    fun `a stale threshold of zero still treats a one millisecond old import as stale`() {
+    fun `a stale threshold of zero still treats a one millisecond old export as stale`() {
+        val exportAt = th13.timestamp * 1_000L
         val result = reconcile(
             rows = listOf(row(13, 298), row(14, 2)),
-            now = 1L,
+            now = exportAt + 1L,
             staleAfter = 0L,
         )
 
         assertTrue(result.staleImport)
+    }
+
+    @Test
+    fun `a materially future export timestamp is stale and uncertain`() {
+        val futureVillage = th13.copy(timestamp = th13.timestamp + 3_600L)
+        val result = reconcile(
+            rows = listOf(row(13, 298), row(14, 2)),
+            now = th13.timestamp * 1_000L,
+            village = futureVillage,
+        )
+
+        assertTrue(result.staleImport)
+        assertTrue(result.uncertain)
+        assertTrue(result.notes.any { it.contains("future") })
     }
 
     @Test
@@ -216,12 +316,37 @@ class WallReconciliationTest {
     // --- clamping -----------------------------------------------------------------
 
     @Test
-    fun `verified history beyond the import is clamped and explained`() {
-        val progress = WallProgress(verifiedUpgrades = mapOf(13 to 400))
+    fun `impossible cumulative history cannot create inventory beyond the imported total`() {
+        val progress = WallProgress(verifiedUpgrades = mapOf(13 to 299))
         val expected = WallInventoryMath.expectedAfterVerified(th13, progress)
 
-        assertEquals(mapOf(14 to 402), expected.counts)
-        assertTrue(expected.notes.any { it.contains("clamped to 0") })
+        // The impossible 299th upgrade is not promoted as an extra piece: the
+        // bounded model still contains exactly the imported 300 pieces.
+        assertEquals(mapOf(14 to 300), expected.counts)
+        assertEquals(300, expected.counts.values.sum())
+        assertEquals(300, WallInventoryMath.importedByLevel(th13).values.sum())
+        assertFalse(expected.historyConsistent)
+        assertTrue(expected.notes.any { it.contains("exceeds the imported inventory") })
+
+        // Matching the bounded counts can never launder an impossible history into
+        // a consistent profile or an eligible target.
+        val result = reconcile(
+            rows = listOf(row(14, 300)),
+            progress = progress,
+        )
+        assertTrue(result.uncertain)
+        assertFalse(result.historyConsistent)
+        assertEquals(300, result.expectedTotal)
+        assertEquals(300, result.liveDetectedTotal)
+        assertNull(
+            WallPriorityQueue.plan(
+                village = th13,
+                progress = progress,
+                scanRows = listOf(row(14, 300)),
+                selection = WallSelectionConfig(),
+                scanId = 77L,
+            ).head,
+        )
     }
 
     // --- summary ------------------------------------------------------------------

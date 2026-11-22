@@ -12,13 +12,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,8 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -38,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +53,18 @@ import com.clahbot.game.GameScreenEngine
 import com.clahbot.gesture.GestureAuthority
 import com.clahbot.results.AppResultsReader
 import com.clahbot.ui.MainActivity
+import com.clahbot.ui.design.AcChoiceRow
+import com.clahbot.ui.design.AcChip
+import com.clahbot.ui.design.AcDisclosureHeader
+import com.clahbot.ui.design.AcDivider
+import com.clahbot.ui.design.AcKeyValueRow
+import com.clahbot.ui.design.AcOption
+import com.clahbot.ui.design.AcPrimaryButton
+import com.clahbot.ui.design.AcSectionLabel
+import com.clahbot.ui.design.AcSegmented
+import com.clahbot.ui.design.AcSurface
+import com.clahbot.ui.design.AcTextAction
+import com.clahbot.ui.design.AcTone
 import com.clahbot.ui.design.Ds
 import com.clahbot.walls.AutoWallsConfig
 import com.clahbot.walls.AutoWallsDevice
@@ -84,14 +92,20 @@ private const val SCAN_CHANNEL_ID = "auto_walls_scan"
 private const val SCAN_NOTIFICATION_ID = 4242
 
 /**
- * Auto Walls 2.0 Phase 1: a read-only lab. It runs the real capture → OCR →
- * [com.clahbot.walls.WallDiscovery] → [com.clahbot.walls.WallSelection] pipeline
- * and shows exactly what would be chosen. Tapping is locked
- * (`allowTapping=false`) and no gesture is ever dispatched from this screen —
- * the only device call is a frame observation.
+ * Auto Walls screen.
  *
- * The legacy wall-macro recording/selection controls are deliberately absent;
- * their data and the old card are untouched.
+ * Information architecture:
+ *  1. Overview — scanner state, latest scan outcome, the one scan action.
+ *  2. Upgrade priority — compact five-way selector plus optional custom order.
+ *  3. Payment preference — Gold / Elixir / Both.
+ *  4. Advanced settings — collapsed by default (OCR confidence, reserves).
+ *  5. Scan history — collapsed by default.
+ *  6. Safety — one statement instead of repeated warnings.
+ *  7. Diagnostics — raw OCR/list detail, only when asked for.
+ *
+ * Scanner behaviour is unchanged: this file only renders state and forwards the
+ * same calls to [AutoWallsScanner], the shared [GestureAuthority] and the
+ * repository. `allowTapping` is still owned by the floating controller.
  */
 @Composable
 fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) {
@@ -99,7 +113,10 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
     var config by remember { mutableStateOf(repository.loadConfig()) }
     var report by remember { mutableStateOf(repository.loadScan()) }
     var history by remember { mutableStateOf(repository.history()) }
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    var historyOpen by rememberSaveable { mutableStateOf(false) }
+    var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
     var countdown by remember { mutableStateOf(0) }
     var scanning by remember { mutableStateOf(false) }
     // Reserves live in the trigger state, which already persists them; the card
@@ -203,342 +220,377 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(Color(Ds.PANEL), RoundedCornerShape(Ds.RADIUS_CARD.dp))
-            .border(1.dp, Color(Ds.PANEL_BORDER), RoundedCornerShape(Ds.RADIUS_CARD.dp))
-            .padding(14.dp)
-    ) {
+    val summary = scanSummary(report)
+
+    AcSurface {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Auto Walls 2.0",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(Ds.TEXT),
-                modifier = Modifier.weight(1f)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Auto Walls",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(Ds.TEXT),
+                )
+                Text(
+                    if (config.enabled) "Scanner enabled" else "Scanner disabled",
+                    fontSize = 11.sp,
+                    color = Color(Ds.MUTED),
+                )
+            }
+            AcChip(
+                text = if (config.enabled) "ON" else "OFF",
+                tone = if (config.enabled) AcTone.SUCCESS else AcTone.NEUTRAL,
             )
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(Ds.WARN_BG))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text("SCAN ONLY", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(Ds.WARN))
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { expanded = !expanded },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (expanded) "▴" else "▾", fontSize = 15.sp, color = Color(Ds.LINK))
-            }
+            Spacer(Modifier.width(6.dp))
+            AcTextAction(if (expanded) "Collapse" else "Expand", onClick = { expanded = !expanded })
         }
-        Text(
-            "Reads the wall list with OCR. No taps, no scrolls, no upgrades.",
-            fontSize = 11.sp,
-            color = Color(Ds.MUTED)
-        )
-        Text(
-            AutoWallsScan.strategyLabel(config.selection.strategy) + " · " +
-                AutoWallsScan.currencyLabel(config.selection.currency) + " · conf " +
-                AutoWallsScan.confidenceLabel(config.selection.minConfidence) + " · " +
-                (report?.let { "last scan " + timeFormat.format(Date(it.at)) } ?: "no scan yet"),
-            fontSize = 11.sp,
-            color = Color(Ds.MUTED)
-        )
 
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(),
-            exit = shrinkVertically()
-        ) {
-            Column(Modifier.padding(top = 10.dp)) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(Ds.SUCCESS_BG))
-                        .padding(10.dp)
-                ) {
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+
+            // --- Overview: latest scan outcome -----------------------------------
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Ds.RADIUS_ROW.dp))
+                    .background(summary.tone.bg)
+                    .padding(10.dp),
+            ) {
+                Text(
+                    summary.headline,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = summary.tone.fg,
+                )
+                if (summary.detail.isNotBlank()) {
                     Text(
-                        "Execution locked — allowTapping=false",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(Ds.SUCCESS)
-                    )
-                    Text(
-                        "This build sends no row taps, confirmation taps or scrolls.",
+                        summary.detail,
                         fontSize = 10.sp,
-                        color = Color(Ds.MUTED)
+                        color = Color(Ds.MUTED),
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-
-                Ac2Label("PRIORITY")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        WallSelectionStrategy.CHEAPEST_FIRST,
-                        WallSelectionStrategy.HIGHEST_LEVEL_FIRST,
-                        WallSelectionStrategy.LOWEST_LEVEL_FIRST
-                    ).forEach { strategy ->
-                        Ac2Choice(
-                            label = AutoWallsScan.strategyLabel(strategy),
-                            selected = config.selection.strategy == strategy
-                        ) { chooseStrategy(strategy) }
-                    }
+                if (report != null) {
+                    Text(
+                        "Last scan " + timeFormat.format(Date(report!!.at)) +
+                            (report!!.foregroundPackage?.let { " · $it" } ?: ""),
+                        fontSize = 9.5.sp,
+                        color = Color(Ds.MUTED),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
+                if (summary.tone != AcTone.NEUTRAL) {
+                    AcTextAction(
+                        label = if (diagnosticsOpen) "Hide scan details" else "View scan details",
+                        onClick = { diagnosticsOpen = !diagnosticsOpen },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            AcPrimaryButton(
+                label = when {
+                    countdown > 0 -> "Switch to Clash — scanning in ${countdown}s"
+                    scanning -> "Reading the screen…"
+                    else -> "Scan screen"
+                },
+                onClick = { startScan() },
+                enabled = countdown == 0 && !scanning,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "Scans the screen Clash is showing right now. Nothing is tapped.",
+                fontSize = 9.5.sp,
+                color = Color(Ds.MUTED),
+                modifier = Modifier.padding(top = 5.dp),
+            )
+
+            AcDivider()
+
+            // --- Upgrade priority --------------------------------------------------
+            AcSectionLabel("UPGRADE PRIORITY")
+            AcChoiceRow(
+                options = listOf(
+                    WallSelectionStrategy.CHEAPEST_FIRST,
+                    WallSelectionStrategy.HIGHEST_LEVEL_FIRST,
+                    WallSelectionStrategy.LOWEST_LEVEL_FIRST,
+                ).map { strategy ->
+                    AcOption(
+                        label = AutoWallsScan.strategyLabel(strategy),
+                        selected = config.selection.strategy == strategy,
+                    ) { chooseStrategy(strategy) }
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            AcChoiceRow(
+                options = listOf(
+                    WallSelectionStrategy.FIRST_IN_LIST,
+                    WallSelectionStrategy.CUSTOM,
+                ).map { strategy ->
+                    AcOption(
+                        label = AutoWallsScan.strategyLabel(strategy),
+                        selected = config.selection.strategy == strategy,
+                    ) { chooseStrategy(strategy) }
+                },
+            )
+            if (config.selection.strategy == WallSelectionStrategy.CUSTOM) {
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        WallSelectionStrategy.FIRST_IN_LIST,
-                        WallSelectionStrategy.CUSTOM
-                    ).forEach { strategy ->
-                        Ac2Choice(
-                            label = AutoWallsScan.strategyLabel(strategy),
-                            selected = config.selection.strategy == strategy
-                        ) { chooseStrategy(strategy) }
-                    }
-                    Spacer(Modifier.weight(1f))
-                }
-
-                if (config.selection.strategy == WallSelectionStrategy.CUSTOM) {
-                    Ac2Label("CUSTOM ORDER")
-                    val order = config.selection.customOrder.ifEmpty { listOf(WallCriterion.CHEAPEST) }
-                    order.forEachIndexed { index, criterion ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "${index + 1}. ${AutoWallsScan.criterionLabel(criterion)}",
-                                fontSize = 11.5.sp,
-                                color = Color(Ds.TEXT),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Ac2SmallButton("▲", enabled = index > 0) { moveCriterion(index, index - 1) }
-                            Ac2SmallButton("▼", enabled = index < order.lastIndex) {
-                                moveCriterion(index, index + 1)
-                            }
-                        }
-                        if (index < order.lastIndex) Spacer(Modifier.height(4.dp))
+                val order = config.selection.customOrder.ifEmpty { listOf(WallCriterion.CHEAPEST) }
+                order.forEachIndexed { index, criterion ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "${index + 1}. ${AutoWallsScan.criterionLabel(criterion)}",
+                            fontSize = 11.sp,
+                            color = Color(Ds.TEXT),
+                            modifier = Modifier.weight(1f),
+                        )
+                        AcTextAction("▲", onClick = {
+                            if (index > 0) moveCriterion(index, index - 1)
+                        })
+                        AcTextAction("▼", onClick = {
+                            if (index < order.lastIndex) moveCriterion(index, index + 1)
+                        })
                     }
                 }
+            }
 
-                Ac2Label("PAY WITH")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WallCurrency.entries.forEach { currency ->
-                        Ac2Choice(
-                            label = AutoWallsScan.currencyLabel(currency),
-                            selected = config.selection.currency == currency
-                        ) {
-                            persist(config.copy(selection = config.selection.copy(currency = currency)))
-                        }
+            AcDivider()
+
+            // --- Payment ------------------------------------------------------------
+            AcSectionLabel("PAYMENT PREFERENCE")
+            AcSegmented(
+                options = WallCurrency.entries.map { currency ->
+                    AcOption(
+                        label = AutoWallsScan.currencyLabel(currency),
+                        selected = config.selection.currency == currency,
+                    ) {
+                        persist(config.copy(selection = config.selection.copy(currency = currency)))
                     }
-                }
+                },
+            )
 
-                Ac2Label("MIN CONFIDENCE")
+            AcDivider()
+
+            // --- Safety -------------------------------------------------------------
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Ds.RADIUS_ROW.dp))
+                    .background(Color(Ds.SUCCESS_BG))
+                    .padding(10.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Drop rows below",
-                        fontSize = 10.5.sp,
-                        color = Color(Ds.MUTED),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        AutoWallsScan.confidenceLabel(config.selection.minConfidence),
-                        fontSize = 12.sp,
+                        "Upgrade taps locked",
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(Ds.LINK)
+                        color = Color(Ds.SUCCESS),
+                        modifier = Modifier.weight(1f),
                     )
+                    AcChip("allowTapping=false", AcTone.SUCCESS)
                 }
-                Slider(
-                    value = config.selection.minConfidence.coerceIn(0.3f, 1f),
-                    onValueChange = { value ->
-                        config = config.copy(
-                            selection = config.selection.copy(
-                                minConfidence = snapConfidence(value)
-                            )
-                        )
-                    },
-                    onValueChangeFinished = { repository.saveConfig(config) },
-                    valueRange = 0.3f..1f,
-                    steps = 13,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(Ds.ACCENT),
-                        activeTrackColor = Color(Ds.ACCENT),
-                        inactiveTrackColor = Color(Ds.BUTTON)
-                    )
-                )
-
-                Ac2Label("RESERVES — DISPLAY ONLY")
                 Text(
-                    "What must remain after paying. These values only feed the dry-run " +
-                        "line; no upgrade is ever sent.",
-                    fontSize = 10.sp,
-                    color = Color(Ds.MUTED)
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = AutoWallsDryRun.formatAmount(trigger.config.goldReserve),
-                        onValueChange = { persistReserve(gold = true, text = it) },
-                        label = { Text("Gold reserve", fontSize = 11.sp) },
-                        placeholder = { Text("0", fontSize = 11.sp, color = Color(Ds.MUTED)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color(Ds.TEXT),
-                            unfocusedTextColor = Color(Ds.TEXT),
-                            focusedBorderColor = Color(Ds.ACCENT),
-                            unfocusedBorderColor = Color(Ds.PANEL_BORDER)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
-                        onValueChange = { persistReserve(gold = false, text = it) },
-                        label = { Text("Elixir reserve", fontSize = 11.sp) },
-                        placeholder = { Text("0", fontSize = 11.sp, color = Color(Ds.MUTED)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color(Ds.TEXT),
-                            unfocusedTextColor = Color(Ds.TEXT),
-                            focusedBorderColor = Color(Ds.ACCENT),
-                            unfocusedBorderColor = Color(Ds.PANEL_BORDER)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(Ds.DIVIDER)))
-                Ac2Label("SCAN GAME SCREEN")
-                Text(
-                    "1. Open Buildings & Heroes → Walls in Clash.\n" +
-                        "2. Tap the button, then switch back to Clash within " +
-                        "$SCAN_DELAY_SECONDS seconds.\n" +
-                        "3. A notification shows the result; open AutoClash for the full report.",
-                    fontSize = 10.5.sp,
-                    color = Color(Ds.MUTED)
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { startScan() },
-                    enabled = countdown == 0 && !scanning,
-                    shape = RoundedCornerShape(Ds.RADIUS_BUTTON.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(Ds.ACCENT)),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                ) {
-                    Text(
-                        when {
-                            countdown > 0 -> "Switch to Clash — scanning in ${countdown}s"
-                            scanning -> "Reading the screen…"
-                            else -> "Scan game screen ($SCAN_DELAY_SECONDS s)"
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-
-                report?.let { scan ->
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(Ds.DIVIDER)))
-                    Ac2Label("LAST SCAN")
-                    Text(
-                        timeFormat.format(Date(scan.at)) + " · " +
-                            (scan.foregroundPackage ?: "foreground unreadable"),
-                        fontSize = 10.5.sp,
-                        color = Color(Ds.MUTED)
-                    )
-                    if (scan.captured) {
-                        Text(
-                            "${scan.frameWidth}×${scan.frameHeight} · ${scan.lineCount} OCR lines · " +
-                                "screen ${scan.screenState}",
-                            fontSize = 10.5.sp,
-                            color = Color(Ds.MUTED)
-                        )
-                        Text(
-                            "${scan.candidates.size} wall row(s) · " +
-                                "${scan.identifiedRows} identified · " +
-                                "${scan.partialRows} partial · ${scan.uncertainRows} uncertain · " +
-                                "${scan.eligible.size} eligible · " +
-                                "min conf ${AutoWallsScan.confidenceLabel(scan.minConfidence)}",
-                            fontSize = 10.5.sp,
-                            color = Color(Ds.MUTED)
-                        )
-                        balancesText(scan)?.let { balances ->
-                            Text(balances, fontSize = 10.5.sp, color = Color(Ds.TEXT))
-                        }
-                        val decision = AutoWallsDryRun.decide(scan, trigger.config)
-                        Ac2Label("DRY RUN — NO TAP")
-                        Text(
-                            decision.text,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (decision.wouldUpgrade) Color(Ds.SUCCESS) else Color(Ds.WARN)
-                        )
-                    }
-                    scan.reason?.let { reason ->
-                        Text(reason, fontSize = 11.sp, color = Color(Ds.WARN))
-                    }
-                    scan.candidates.take(10).forEach { candidate ->
-                        Ac2ReportRow(
-                            candidate = candidate,
-                            selected = candidate.id == scan.selected?.id,
-                            minConfidence = scan.minConfidence
-                        )
-                    }
-                    if (scan.candidates.size > 10) {
-                        Text(
-                            "+${scan.candidates.size - 10} more row(s) (counts are in the event log)",
-                            fontSize = 10.sp,
-                            color = Color(Ds.MUTED)
-                        )
-                    }
-                    scan.selected?.let { selected ->
-                        Text(
-                            "Would select: L${selected.level} · " +
-                                "${currencyText(selected.currency)} · " +
-                                AutoWallsScan.priceLabel(selected.price),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(Ds.SUCCESS)
-                        )
-                    }
-                }
-
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(Ds.DIVIDER)))
-                Ac2Label("HISTORY")
-                if (history.isEmpty()) {
-                    Text(
-                        "No upgrade history yet — this phase never executes an upgrade.",
-                        fontSize = 10.5.sp,
-                        color = Color(Ds.MUTED)
-                    )
-                } else {
-                    history.take(5).forEach { entry ->
-                        Text(
-                            timeFormat.format(Date(entry.at)) + " · " + entry.status +
-                                " · L${entry.level} ${currencyText(entry.currency)} " +
-                                AutoWallsScan.priceLabel(entry.price) +
-                                if (entry.detail.isBlank()) "" else " · ${entry.detail}",
-                            fontSize = 10.sp,
-                            color = Color(Ds.MUTED)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Trigger, repeat and speed are Phase 2 — their logic exists but nothing " +
-                        "here is wired to a gesture. The reserve fields and the dry-run line " +
-                        "are display-only.",
+                    "A scan may scroll the wall list through GestureAuthority to inspect it. " +
+                        "It never selects a row and never sends an upgrade tap.",
                     fontSize = 9.5.sp,
-                    color = Color(Ds.MUTED)
+                    color = Color(Ds.MUTED),
+                    modifier = Modifier.padding(top = 3.dp),
                 )
+            }
+
+            AcDivider()
+
+            // --- Advanced settings (collapsed by default) ---------------------------
+            AcDisclosureHeader(
+                title = "Advanced settings",
+                summary = "OCR confidence " + AutoWallsScan.confidenceLabel(config.selection.minConfidence) +
+                    " · reserves " + AutoWallsDryRun.formatAmount(trigger.config.goldReserve) +
+                    "/" + AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
+                expanded = advancedOpen,
+                onToggle = { advancedOpen = !advancedOpen },
+            )
+            AnimatedVisibility(
+                visible = advancedOpen,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Minimum OCR confidence",
+                            fontSize = 11.sp,
+                            color = Color(Ds.TEXT),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            AutoWallsScan.confidenceLabel(config.selection.minConfidence),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(Ds.LINK),
+                        )
+                    }
+                    Slider(
+                        value = config.selection.minConfidence.coerceIn(0.3f, 1f),
+                        onValueChange = { value ->
+                            config = config.copy(
+                                selection = config.selection.copy(
+                                    minConfidence = snapConfidence(value)
+                                )
+                            )
+                        },
+                        onValueChangeFinished = { repository.saveConfig(config) },
+                        valueRange = 0.3f..1f,
+                        steps = 13,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(Ds.ACCENT),
+                            activeTrackColor = Color(Ds.ACCENT),
+                            inactiveTrackColor = Color(Ds.BUTTON)
+                        )
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ReserveField(
+                            label = "Gold reserve",
+                            value = AutoWallsDryRun.formatAmount(trigger.config.goldReserve),
+                            onChange = { persistReserve(gold = true, text = it) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ReserveField(
+                            label = "Elixir reserve",
+                            value = AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
+                            onChange = { persistReserve(gold = false, text = it) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        "Reserves are display-only: they feed the dry-run line below and never authorize an upgrade.",
+                        fontSize = 9.sp,
+                        color = Color(Ds.MUTED),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+
+            AcDivider()
+
+            // --- Scan history (collapsed by default) --------------------------------
+            AcDisclosureHeader(
+                title = "Scan history",
+                summary = if (history.isEmpty()) "No runs recorded" else "${history.size} recorded outcome(s)",
+                expanded = historyOpen,
+                onToggle = { historyOpen = !historyOpen },
+            )
+            AnimatedVisibility(
+                visible = historyOpen,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column {
+                    if (history.isEmpty()) {
+                        Text(
+                            "No upgrade history. This build never executes an upgrade.",
+                            fontSize = 10.sp,
+                            color = Color(Ds.MUTED),
+                        )
+                    } else {
+                        history.take(5).forEach { entry ->
+                            Text(
+                                timeFormat.format(Date(entry.at)) + " · " + entry.status +
+                                    " · L${entry.level} ${currencyText(entry.currency)} " +
+                                    AutoWallsScan.priceLabel(entry.price) +
+                                    if (entry.detail.isBlank()) "" else " · ${entry.detail}",
+                                fontSize = 10.sp,
+                                color = Color(Ds.MUTED),
+                                modifier = Modifier.padding(vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // --- Diagnostics (raw values only, never the default view) ---------------
+            if (report != null) {
+                AcDivider()
+                AcDisclosureHeader(
+                    title = "Diagnostics",
+                    summary = "Frame, OCR lines, rows and dry-run detail",
+                    expanded = diagnosticsOpen,
+                    onToggle = { diagnosticsOpen = !diagnosticsOpen },
+                )
+                AnimatedVisibility(
+                    visible = diagnosticsOpen,
+                    enter = expandVertically(),
+                    exit = shrinkVertically(),
+                ) {
+                    Column {
+                        report?.let { scan ->
+                            AcKeyValueRow(
+                                "Captured",
+                                if (scan.captured) "${scan.frameWidth}×${scan.frameHeight}" else "no frame",
+                            )
+                            AcKeyValueRow("OCR lines", scan.lineCount.toString())
+                            AcKeyValueRow("Screen state", scan.screenState.ifBlank { "unknown" })
+                            AcKeyValueRow("List views", "${scan.viewports}")
+                            AcKeyValueRow(
+                                "Bottom",
+                                if (scan.bottomReached) "confirmed" else "not confirmed",
+                                if (scan.bottomReached) AcTone.SUCCESS else AcTone.WARN,
+                            )
+                            balancesText(scan)?.let { balances ->
+                                Text(
+                                    balances,
+                                    fontSize = 10.sp,
+                                    color = Color(Ds.TEXT),
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                            val decision = AutoWallsDryRun.decide(scan, trigger.config)
+                            Text(
+                                "Dry run (no tap): " + decision.text,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (decision.wouldUpgrade) Color(Ds.SUCCESS) else Color(Ds.WARN),
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            scan.reason?.let { reason ->
+                                Text(
+                                    reason,
+                                    fontSize = 10.sp,
+                                    color = Color(Ds.WARN),
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            scan.candidates.take(10).forEach { candidate ->
+                                Ac2ReportRow(
+                                    candidate = candidate,
+                                    selected = candidate.id == scan.selected?.id,
+                                    minConfidence = scan.minConfidence,
+                                )
+                            }
+                            if (scan.candidates.size > 10) {
+                                Text(
+                                    "+${scan.candidates.size - 10} more row(s) in the event log",
+                                    fontSize = 9.5.sp,
+                                    color = Color(Ds.MUTED),
+                                )
+                            }
+                            scan.selected?.let { selected ->
+                                Text(
+                                    "Would select: L${selected.level} · " +
+                                        "${currencyText(selected.currency)} · " +
+                                        AutoWallsScan.priceLabel(selected.price),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(Ds.SUCCESS),
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -546,6 +598,72 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
 
 private fun snapConfidence(value: Float): Float =
     ((value / 0.05f).roundToInt() * 0.05f).coerceIn(0.3f, 1f)
+
+/** Semantic one-line result used by the overview card. */
+private fun scanSummary(report: AutoWallsScanReport?): ScanResult {
+    if (report == null) {
+        return ScanResult(
+            "No scan yet",
+            "Open the wall list in Clash, then tap Scan screen.",
+            AcTone.NEUTRAL,
+        )
+    }
+    val rows = report.candidates.size
+    if (!report.captured) {
+        return ScanResult(
+            "Scan failed — screen not captured",
+            report.reason ?: "The screen could not be read.",
+            AcTone.DANGER,
+        )
+    }
+    if (rows == 0 || report.viewports <= 0) {
+        return ScanResult(
+            "Scan failed — wall list not detected",
+            report.reason ?: "No wall row was readable on that screen.",
+            AcTone.DANGER,
+        )
+    }
+    val pieces = report.candidates.sumOf { it.count ?: 0 }
+    val counts = "$rows row(s) · ${report.identifiedRows} identified · " +
+        "${report.partialRows} partial · ${report.uncertainRows} uncertain"
+    if (!report.bottomReached) {
+        return ScanResult(
+            "Scan incomplete — bottom not confirmed",
+            counts + (report.scanNote?.let { " · $it" } ?: ""),
+            AcTone.WARN,
+        )
+    }
+    return ScanResult(
+        "Scan completed — $pieces wall piece(s) detected",
+        counts,
+        AcTone.SUCCESS,
+    )
+}
+
+private data class ScanResult(val headline: String, val detail: String, val tone: AcTone)
+
+@Composable
+private fun ReserveField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label, fontSize = 10.sp) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color(Ds.TEXT),
+            unfocusedTextColor = Color(Ds.TEXT),
+            focusedBorderColor = Color(Ds.ACCENT),
+            unfocusedBorderColor = Color(Ds.PANEL_BORDER)
+        ),
+        modifier = modifier,
+    )
+}
 
 /** One line per readable counter: the balance and the walls it could pay for. */
 private fun balancesText(scan: AutoWallsScanReport): String? {
@@ -557,59 +675,11 @@ private fun balancesText(scan: AutoWallsScanReport): String? {
 }
 
 @Composable
-private fun Ac2Label(text: String) {
-    Text(
-        text,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Bold,
-        color = Color(Ds.MUTED),
-        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-    )
-}
-
-@Composable
-private fun RowScope.Ac2Choice(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .weight(1f)
-            .height(32.dp)
-            .clip(RoundedCornerShape(Ds.RADIUS_BUTTON.dp))
-            .background(if (selected) Color(Ds.ACCENT) else Color(Ds.BUTTON))
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) Color.White else Color(Ds.MUTED)
-        )
-    }
-}
-
-@Composable
-private fun Ac2SmallButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(width = 32.dp, height = 26.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(Color(Ds.BUTTON))
-            .clickable(enabled = enabled) { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            fontSize = 11.sp,
-            color = if (enabled) Color(Ds.LINK) else Color(Ds.MUTED).copy(alpha = 0.4f)
-        )
-    }
-}
-
-@Composable
 private fun Ac2ReportRow(candidate: WallCandidate, selected: Boolean, minConfidence: Float) {
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) Color(Ds.SELECTED_ROW) else Color.Transparent)
             .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -623,7 +693,7 @@ private fun Ac2ReportRow(candidate: WallCandidate, selected: Boolean, minConfide
             } else {
                 candidate.state.label
             },
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             color = if (candidate.state == WallRowState.IDENTIFIED) {
                 Color(Ds.TEXT)
@@ -634,13 +704,13 @@ private fun Ac2ReportRow(candidate: WallCandidate, selected: Boolean, minConfide
         )
         Text(
             currencyText(candidate.currency),
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             color = currencyColor(candidate.currency),
             modifier = Modifier.width(52.dp)
         )
         Text(
             AutoWallsScan.priceLabel(candidate.price),
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             color = Color(Ds.TEXT),
             modifier = Modifier.weight(1f)
         )
@@ -701,7 +771,7 @@ private fun notifyScanResult(context: Context, report: AutoWallsScanReport) {
         manager.createNotificationChannel(
             NotificationChannel(
                 SCAN_CHANNEL_ID,
-                "Auto Walls 2.0 scans",
+                "Auto Walls scans",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply { description = "Result of a read-only wall-list OCR scan" }
         )
@@ -722,7 +792,7 @@ private fun notifyScanResult(context: Context, report: AutoWallsScanReport) {
     )
     val notification = NotificationCompat.Builder(context, SCAN_CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle("Auto Walls 2.0 scan")
+        .setContentTitle("Auto Walls scan")
         .setContentText(summary)
         .setStyle(
             NotificationCompat.BigTextStyle().bigText(

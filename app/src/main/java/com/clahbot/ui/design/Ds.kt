@@ -41,6 +41,16 @@ object Ds {
     const val RADIUS_ROW = 12
     const val RADIUS_BUTTON = 10
 
+    /** 8 dp based spacing scale shared by every surface. */
+    const val SPACE_1 = 4
+    const val SPACE_2 = 8
+    const val SPACE_3 = 12
+    const val SPACE_4 = 16
+    const val SPACE_5 = 24
+
+    /** Standard compact control height (upgraded from oversized stacked buttons). */
+    const val CONTROL_HEIGHT = 44
+
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
 

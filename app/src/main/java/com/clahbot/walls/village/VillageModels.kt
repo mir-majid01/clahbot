@@ -63,6 +63,10 @@ data class NormalizedVillage(
     val summary: VillageSummary,
 ) {
     val totalWallCount: Int get() = walls.sumOf { it.count }
+
+    /** Export time converted from epoch seconds to epoch milliseconds. */
+    val exportTimestampMillis: Long
+        get() = timestamp.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
 }
 
 /** A successfully parsed export, ready to be stored by the profile repository. */

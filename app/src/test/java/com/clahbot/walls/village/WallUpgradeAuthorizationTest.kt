@@ -39,15 +39,17 @@ class WallUpgradeAuthorizationTest {
         count: Int? = 298,
         confidence: Float = 0.9f,
         state: WallRowState = WallRowState.IDENTIFIED,
+        listIndex: Int = 0,
+        title: String? = null,
     ) = WallCandidate(
         id = id,
         level = level,
         price = price,
         currency = currency,
-        listIndex = 0,
+        listIndex = listIndex,
         confidence = confidence,
         count = count,
-        title = "Wall x ${count ?: "?"}",
+        title = title ?: "Wall x ${count ?: "?"}",
         state = state,
     )
 
@@ -64,6 +66,7 @@ class WallUpgradeAuthorizationTest {
         scanId: Long = 7L,
         goblin: Boolean = false,
         minConfidence: Float = 0.6f,
+        bottomReached: Boolean = true,
     ) = AutoWallsScanReport(
         at = 1L,
         foregroundPackage = foregroundPackage,
@@ -85,21 +88,45 @@ class WallUpgradeAuthorizationTest {
         builderGoblinKnown = true,
         scanId = scanId,
         minConfidence = minConfidence,
+        bottomReached = bottomReached,
     )
 
-    private fun planFor(row: WallCandidate, scanId: Long = 7L): WallQueuePlan =
+    private fun planFor(
+        row: WallCandidate,
+        scanId: Long = 7L,
+        sessionId: String = "live-session-1",
+    ): WallQueuePlan =
         WallPriorityQueue.plan(
             village = th13,
             progress = WallProgress(),
             scanRows = listOf(row),
             selection = WallSelectionConfig(),
             scanId = scanId,
+            sessionId = sessionId,
         )
 
     private fun verified() = ProfileVerification(
         activeTag = "#QP2YG0JRJ",
         state = ProfileVerification.State.VERIFIED_OCR,
         observedTag = "#QP2YG0JRJ",
+    )
+
+    private fun consistentReconciliation() = VillageReconciliation(
+        levels = listOf(
+            LevelReconciliation(13, expected = 298, liveDetected = 298, verifiedUpgrades = 0, status = LevelStatus.MATCH),
+            LevelReconciliation(14, expected = 2, liveDetected = 2, verifiedUpgrades = 0, status = LevelStatus.MATCH),
+        ),
+        expectedTotal = 300,
+        liveDetectedTotal = 300,
+        verifiedTotal = 0,
+        coverageComplete = true,
+        staleImport = false,
+        uncertain = false,
+        historyConsistent = true,
+        villageTag = "#QP2YG0JRJ",
+        scanId = 7L,
+        sessionId = "live-session-1",
+        notes = emptyList(),
     )
 
     private fun request(
@@ -109,20 +136,41 @@ class WallUpgradeAuthorizationTest {
         verification: ProfileVerification = verified(),
         sessionProfileTag: String? = "#QP2YG0JRJ",
         buildersConfirmed: Boolean = true,
+        tappingEnabled: Boolean = true,
+        sessionSpend: UpgradeSessionSpendLedger? = UpgradeSessionSpendLedger("live-session-1"),
+        upgradeEventId: String? = "planned-event",
+        reconciliation: VillageReconciliation? = consistentReconciliation(),
+        evidenceSessionId: String = "live-session-1",
+        evidenceStartedAtMillis: Long = 1L,
+        observedAtMillis: Long = 1L,
         reserves: WallTriggerConfig = WallTriggerConfig(
             goldThreshold = 5_000_000,
             elixirThreshold = 5_000_000,
             goldReserve = 1_000_000,
             elixirReserve = 1_000_000,
         ),
+        preferredLevels: List<Int> = emptyList(),
     ) = UpgradeAuthorizationRequest(
-        report = report,
+        evidence = VillageLiveScanEvidence(
+            session = VillageLiveScanSession(
+                id = evidenceSessionId,
+                startedAtMillis = evidenceStartedAtMillis,
+            ),
+            report = report,
+            selection = WallSelectionConfig(),
+        ),
         candidate = candidate,
         plan = plan,
         verification = verification,
         sessionProfileTag = sessionProfileTag,
         buildersConfirmed = buildersConfirmed,
+        tappingEnabled = tappingEnabled,
+        sessionSpend = sessionSpend,
+        upgradeEventId = upgradeEventId,
+        observedAtMillis = observedAtMillis,
+        reconciliation = reconciliation,
         reserves = reserves,
+        preferredLevels = preferredLevels,
     )
 
     private fun authorize(request: UpgradeAuthorizationRequest): AuthorizationDecision =
@@ -230,6 +278,240 @@ class WallUpgradeAuthorizationTest {
     }
 
     @Test
+    fun `a plan without a scan id cannot authorize`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                report = report(row, scanId = 0L),
+                plan = planFor(row, scanId = 0L),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "scan binding" })
+    }
+
+    @Test
+    fun `a missing reconciliation blocks authorization`() {
+        val decision = authorize(request(reconciliation = null))
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "reconciliation available" })
+    }
+
+    @Test
+    fun `a scan that did not reach the list bottom blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(candidate = row, report = report(row, bottomReached = false))
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "scan reached bottom" })
+    }
+
+    @Test
+    fun `an uncertain reconciliation blocks authorization`() {
+        val row = candidate()
+        val reconciliation = WallReconciliation.reconcile(
+            village = th13,
+            progress = WallProgress(),
+            scanRows = emptyList(),
+            importedAtMillis = th13.timestamp * 1_000L,
+            nowMillis = th13.timestamp * 1_000L + 1_000L,
+            scanComplete = true,
+        )
+
+        val decision = authorize(request(candidate = row, reconciliation = reconciliation))
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "reconciliation consistent" })
+    }
+
+    @Test
+    fun `a reconciliation for another profile blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                reconciliation = consistentReconciliation().copy(villageTag = "#LGU09RPC9"),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "reconciliation profile binding" })
+    }
+
+    @Test
+    fun `a reconciliation from another scan blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                reconciliation = consistentReconciliation().copy(scanId = 99L),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "reconciliation scan binding" })
+    }
+
+    @Test
+    fun `a reconciliation from another live session blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                reconciliation = consistentReconciliation().copy(sessionId = "other-session"),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "reconciliation session binding" })
+    }
+
+    @Test
+    fun `a plan from another live session blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                report = report(row),
+                plan = planFor(row, sessionId = "other-session"),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "live scan session binding" })
+    }
+
+    @Test
+    fun `a report evidence from another live session blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                report = report(row),
+                plan = planFor(row, sessionId = "live-session-1"),
+                reconciliation = consistentReconciliation().copy(sessionId = "live-session-1"),
+                evidenceSessionId = "other-session",
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "live scan session binding" })
+    }
+
+    @Test
+    fun `uncertain persisted profile progress blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                reconciliation = consistentReconciliation().copy(
+                    uncertain = true,
+                    profileProgressUncertain = true,
+                ),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "profile progress consistent" })
+    }
+
+    @Test
+    fun `a stale observation blocks authorization even when it matches the session`() {
+        val decision = authorize(
+            request(
+                observedAtMillis = 1L + VillageProfileRepository.MAX_LIVE_SCAN_AGE_MILLIS + 1L,
+            ),
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "observation fresh" })
+    }
+
+    @Test
+    fun `a future observation blocks authorization`() {
+        val decision = authorize(
+            request(
+                observedAtMillis = 1L - VillageExportParser.MAX_FUTURE_CLOCK_SKEW_MILLIS - 1L,
+            ),
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(
+            decision.failedChecks.any {
+                it.name == "observation fresh" && it.detail.contains("too far in the future")
+            },
+        )
+    }
+
+    @Test
+    fun `a report older than its evidence session blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                report = report(row),
+                plan = planFor(row, sessionId = "live-session-1"),
+                reconciliation = consistentReconciliation().copy(sessionId = "live-session-1"),
+                evidenceStartedAtMillis = 2L,
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "live scan report session binding" })
+    }
+
+    @Test
+    fun `an inconsistent upgrade history blocks authorization`() {
+        val row = candidate()
+        val decision = authorize(
+            request(
+                candidate = row,
+                reconciliation = consistentReconciliation().copy(historyConsistent = false),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "upgrade history consistent" })
+    }
+
+    @Test
+    fun `a different row at the queue head level is not the planned source row`() {
+        val planned = candidate(id = "planned-row")
+        val altered = planned.copy(id = "different-row")
+        val decision = authorize(
+            request(
+                candidate = altered,
+                report = report(altered),
+                plan = planFor(planned),
+            )
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "candidate is the planned source row" })
+    }
+
+    @Test
+    fun `a planned head without a source row cannot authorize a candidate`() {
+        val row = candidate()
+        val plan = planFor(row)
+        val unboundPlan = plan.copy(
+            head = plan.head?.copy(sourceCandidateId = null),
+        )
+
+        val decision = authorize(
+            request(candidate = row, report = report(row), plan = unboundPlan)
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "candidate is the planned source row" })
+    }
+
+    @Test
     fun `unsafe screens block`() {
         val row = candidate()
         val decision = authorize(
@@ -297,6 +579,23 @@ class WallUpgradeAuthorizationTest {
 
         assertFalse(decision.allowed)
         assertTrue(decision.failedChecks.any { it.name == "row is the selected row on the frame" })
+    }
+
+    @Test
+    fun `a user pinned priority level may authorize over the frame strategy selection`() {
+        val pinned = candidate(id = "row-14", level = 14, price = 8_000_000, count = 2, listIndex = 1)
+        val strategyRow = candidate(id = "row-13", level = 13, price = 4_000_000, count = 298, listIndex = 0)
+
+        val decision = authorize(
+            request(
+                candidate = pinned,
+                report = report(selected = strategyRow),
+                plan = planFor(pinned, sessionId = "live-session-1"),
+                preferredLevels = listOf(14),
+            ),
+        )
+
+        assertTrue(decision.allowed)
     }
 
     @Test
@@ -426,6 +725,155 @@ class WallUpgradeAuthorizationTest {
 
         assertFalse(decision.allowed)
         assertTrue(decision.failedChecks.any { it.name == "reserve" })
+    }
+
+    @Test
+    fun `cumulative session spend cannot break the configured reserve`() {
+        val ledger = UpgradeSessionSpendLedger("live-session-1")
+        val limits = WallTriggerConfig(
+            goldThreshold = 5_000_000,
+            elixirThreshold = 5_000_000,
+            goldReserve = 2_000_000,
+            elixirReserve = 2_000_000,
+        )
+        val first = authorize(
+            request(
+                report = report(candidate(), gold = 8_000_000),
+                sessionSpend = ledger,
+                upgradeEventId = "session-event-1",
+                reserves = limits,
+            ),
+        )
+        assertAllowed(first)
+
+        assertTrue(ledger.commit("session-event-1", "gold", 4_000_000))
+
+        val second = authorize(
+            request(
+                report = report(candidate(), gold = 8_000_000),
+                sessionSpend = ledger,
+                upgradeEventId = "session-event-2",
+                reserves = limits,
+            ),
+        )
+
+        assertFalse(second.allowed)
+        assertTrue(second.failedChecks.any { it.name == "reserve" })
+        assertTrue(
+            second.failedChecks.any {
+                it.name == "reserve" && it.detail.contains("cumulative session spend 4000000")
+            },
+        )
+    }
+
+    @Test
+    fun `a replayed session spend event cannot authorize or commit twice`() {
+        val ledger = UpgradeSessionSpendLedger("live-session-1")
+        assertTrue(ledger.commit("session-event-1", "gold", 4_000_000))
+
+        val decision = authorize(
+            request(sessionSpend = ledger, upgradeEventId = "session-event-1"),
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "upgrade event not already spent" })
+        assertFalse(ledger.commit("session-event-1", "gold", 4_000_000))
+        assertFalse(ledger.commit("session-event-1", "gold", 4_100_000))
+    }
+
+    @Test
+    fun `a new session ledger with mismatched older evidence still refuses authorization`() {
+        val firstLedger = UpgradeSessionSpendLedger("live-session-1")
+        assertTrue(firstLedger.commit("session-event-1", "gold", 4_000_000))
+
+        val resetLedger = UpgradeSessionSpendLedger("live-session-2")
+        val decision = authorize(
+            request(
+                sessionSpend = resetLedger,
+                upgradeEventId = "session-event-1",
+                evidenceSessionId = "live-session-2",
+            ),
+        )
+
+        // A rebuilt ledger cannot launder a report/plan still bound to the old
+        // session: session binding must fail before any spend is considered.
+        assertFalse(decision.allowed)
+        assertTrue(
+            decision.failedChecks.any {
+                it.name == "live scan session binding" ||
+                    it.name == "live scan report session binding"
+            },
+        )
+    }
+
+    @Test
+    fun `a session ledger reset permits a fresh session with the same event id`() {
+        val ledger = UpgradeSessionSpendLedger("live-session-1")
+        assertTrue(ledger.commit("session-event-1", "gold", 4_000_000))
+        ledger.reset()
+        assertNull(ledger.spentFor("session-event-1"))
+
+        val decision = authorize(
+            request(
+                candidate = candidate(price = 2_000_000, count = 298),
+                report = report(candidate(price = 2_000_000, count = 298)),
+                plan = planFor(candidate(price = 2_000_000, count = 298)),
+                sessionSpend = ledger,
+                upgradeEventId = "session-event-1",
+            ),
+        )
+
+        assertAllowed(decision)
+        assertTrue(ledger.commit("session-event-1", "gold", 2_000_000))
+    }
+
+    @Test
+    fun `a visually identical wall at another list position cannot authorize`() {
+        val selected = candidate(id = "wall:wallx298:L13:C298:P4000000:gold:I0", listIndex = 0)
+        val duplicate = candidate(id = "wall:wallx298:L13:C298:P4000000:gold:I1", listIndex = 1)
+
+        val decision = authorize(
+            request(
+                candidate = duplicate,
+                report = report(duplicate),
+                plan = planFor(selected),
+            ),
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(
+            decision.failedChecks.any {
+                it.name == "row is the selected row on the frame" ||
+                    it.name == "candidate is the planned source row"
+            },
+        )
+    }
+
+    @Test
+    fun `an unreadable wall count cannot authorize an otherwise identified row`() {
+        val unknownCount = candidate(count = null, title = "Wall x ?")
+
+        val decision = authorize(
+            request(
+                candidate = unknownCount,
+                report = report(unknownCount),
+                plan = planFor(unknownCount),
+            ),
+        )
+
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "candidate is the planned source row" })
+    }
+
+    @Test
+    fun `allow wall tapping disabled blocks the dry run exactly like the live request`() {
+        val decision = authorize(request(tappingEnabled = false))
+        assertFalse(decision.allowed)
+        assertTrue(decision.failedChecks.any { it.name == "wall tapping allowed" })
+
+        val dryRun = AutoWallsPlannedDryRun.decide(request(tappingEnabled = false))
+        assertFalse(dryRun.wouldUpgrade)
+        assertTrue(dryRun.text.contains("Allow Wall Tapping is disabled"))
     }
 
     @Test

@@ -71,6 +71,76 @@ class ProfileVerificationTest {
     }
 
     @Test
+    fun `an unreadable read cannot clear a mismatch or unlock manual confirmation`() {
+        val mismatched = applyTagRead(
+            ProfileVerification.forProfile(tag),
+            PlayerTagRead(rawText = "#LGU09RPC9", tagShaped = true),
+        )
+
+        val stillMismatched = applyTagRead(
+            mismatched,
+            PlayerTagRead(rawText = "", tagShaped = false),
+        )
+
+        assertEquals(ProfileVerification.State.MISMATCH, stillMismatched.state)
+        assertEquals("#LGU09RPC9", stillMismatched.observedTag)
+        assertFalse(stillMismatched.authorizesSession)
+        var refused = false
+        try {
+            applyManualConfirm(stillMismatched)
+        } catch (error: IllegalStateException) {
+            refused = true
+            assertTrue(error.message!!.contains("mismatch"))
+        }
+        assertTrue(refused)
+    }
+
+    @Test
+    fun `multiple distinct OCR tags are ambiguous and cannot be manually confirmed`() {
+        val read = PlayerTagOcr.extract(listOf("#QP2YG0JRJ", "#LGU09RPC9"))
+
+        assertEquals(PlayerTagRead.Outcome.AMBIGUOUS, read.outcome)
+        assertFalse(read.tagShaped)
+
+        val ambiguous = applyTagRead(ProfileVerification.forProfile(tag), read)
+        assertEquals(ProfileVerification.State.AMBIGUOUS, ambiguous.state)
+        assertFalse(ambiguous.authorizesSession)
+        assertTrue(ambiguous.detail.contains("multiple"))
+
+        var refused = false
+        try {
+            applyManualConfirm(ambiguous)
+        } catch (error: IllegalStateException) {
+            refused = true
+            assertTrue(error.message!!.contains("ambiguous"))
+        }
+        assertTrue(refused)
+    }
+
+    @Test
+    fun `a later unreadable read cannot clear an ambiguous identity`() {
+        val ambiguous = applyTagRead(
+            ProfileVerification.forProfile(tag),
+            PlayerTagOcr.extract(listOf("#QP2YG0JRJ", "#LGU09RPC9")),
+        )
+
+        val stillAmbiguous = applyTagRead(
+            ambiguous,
+            PlayerTagRead(rawText = "", tagShaped = false),
+        )
+
+        assertEquals(ProfileVerification.State.AMBIGUOUS, stillAmbiguous.state)
+        assertFalse(stillAmbiguous.authorizesSession)
+        var refused = false
+        try {
+            applyManualConfirm(stillAmbiguous)
+        } catch (error: IllegalStateException) {
+            refused = true
+        }
+        assertTrue(refused)
+    }
+
+    @Test
     fun `unreadable tag can be manually confirmed into an unverified label`() {
         val unreadable = applyTagRead(
             ProfileVerification.forProfile(tag),
@@ -81,6 +151,41 @@ class ProfileVerificationTest {
         assertTrue(confirmed.authorizesSession)
         assertEquals("unverified (manually confirmed)", confirmed.label)
         assertNull(sessionRefusalReason(confirmed))
+    }
+
+    @Test
+    fun `manual confirmation is refused before a tag read was attempted`() {
+        var threw = false
+        try {
+            applyManualConfirm(ProfileVerification.forProfile(tag))
+        } catch (error: IllegalStateException) {
+            threw = true
+            assertTrue(error.message!!.contains("attempted"))
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun `an OCR verification with a different observed tag never authorizes`() {
+        val inconsistent = ProfileVerification(
+            activeTag = tag,
+            state = ProfileVerification.State.VERIFIED_OCR,
+            observedTag = "#LGU09RPC9",
+        )
+
+        assertFalse(inconsistent.authorizesSession)
+    }
+
+    @Test
+    fun `a later unreadable read clears an earlier observed tag`() {
+        val verified = applyTagRead(
+            ProfileVerification.forProfile(tag),
+            PlayerTagRead(rawText = "#QP2YG0JRJ", tagShaped = true),
+        )
+        val unreadable = applyTagRead(verified, PlayerTagRead(rawText = "", tagShaped = false))
+
+        assertNull(unreadable.observedTag)
+        assertFalse(unreadable.authorizesSession)
     }
 
     @Test

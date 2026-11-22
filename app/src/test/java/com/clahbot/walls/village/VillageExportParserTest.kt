@@ -127,6 +127,15 @@ class VillageExportParserTest {
     }
 
     @Test
+    fun `player tags with the wrong character count are rejected`() {
+        val short = failures("""{"tag":"#QP2YG0JR","timestamp":1794980038}""")
+        assertTrue(short.single().contains("exactly 9 player-tag characters"))
+
+        val long = failures("""{"tag":"#QP2YG0JRJX","timestamp":1794980038}""")
+        assertTrue(long.single().contains("exactly 9 player-tag characters"))
+    }
+
+    @Test
     fun `non-string tag is rejected`() {
         val errors = failures("""{"tag":123,"timestamp":1794980038}""")
         assertTrue(errors.single().contains("'tag' must be a string"))
@@ -143,6 +152,29 @@ class VillageExportParserTest {
         assertTrue(failures("""{"tag":"#QP2YG0JRJ","timestamp":"yesterday"}""").single().contains("'timestamp' must be a number"))
         assertTrue(failures("""{"tag":"#QP2YG0JRJ","timestamp":0}""").single().contains("positive epoch-seconds"))
         assertTrue(failures("""{"tag":"#QP2YG0JRJ","timestamp":-5}""").single().contains("positive epoch-seconds"))
+    }
+
+    @Test
+    fun `a materially future timestamp is rejected when a clock is supplied`() {
+        val nowMillis = 2_000_000_000_000L
+        val futureSeconds = nowMillis / 1_000L + 3_600L
+        val raw = """{"tag":"#QP2YG0JRJ","timestamp":$futureSeconds}"""
+
+        val errors = (VillageExportParser.parse(raw, nowMillis = nowMillis) as VillageExportParser.Result.Failure)
+            .errors
+
+        assertTrue(errors.single().contains("future"))
+    }
+
+    @Test
+    fun `a small future clock skew is accepted`() {
+        val nowMillis = 2_000_000_000_000L
+        val futureSeconds = nowMillis / 1_000L + 60L
+        val raw = """{"tag":"#QP2YG0JRJ","timestamp":$futureSeconds}"""
+
+        val result = VillageExportParser.parse(raw, nowMillis = nowMillis)
+
+        assertTrue(result is VillageExportParser.Result.Success)
     }
 
     @Test

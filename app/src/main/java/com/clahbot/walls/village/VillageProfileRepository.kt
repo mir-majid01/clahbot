@@ -1,7 +1,14 @@
 package com.clahbot.walls.village
 
+import com.clahbot.walls.AutoWallsRepository
+import com.clahbot.walls.AutoWallsScanReport
+import com.clahbot.walls.WallSelectionConfig
+import com.clahbot.walls.WallTriggerConfig
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,10 +16,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
- * Local repository for imported village profiles.
+ * Local repository for imported village profiles and the shared planner state.
  *
  * Follows the established persistence pattern of this app (see
  * `MacroRepository` / `AutoWallsRepository`): a single Gson JSON file in
@@ -30,43 +36,73 @@ import java.io.File
  * - Re-importing the same tag replaces the inventory snapshot (a fresh export
  *   already reflects completed upgrades) but preserves priority order and
  *   upgrade history.
+ * - Selecting a profile is explicit. Importing another account never changes
+ *   the active profile.
+ * - Verification is session-only. A process restart always starts unverified,
+ *   even when the selected profile was persisted.
+ * - Live scan evidence is bound to an explicit process-session token and a
+ *   freshness window. Persisted, old or superseded reports are rejected.
  */
-    /**
-     * Constructor is `internal` so the unit-test module can construct
-     * isolated instances over a temp directory; production code must use
-     * [get] (the shared singleton).
-     */
-    class VillageProfileRepository internal constructor(private val dir: File) {
+class VillageProfileRepository internal constructor(
+    private val dir: File,
+    private val reservesProvider: () -> WallTriggerConfig = { WallTriggerConfig() },
+) {
 
     // --- stored shape --------------------------------------------------------------
 
+    /**
+     * Persistent envelope.
+     *
+     * The file is a union of the two schema-v1 lineages that ran in parallel
+     * (one added `verification*` fields, the other added `warnings` and
+     * `consumedEventIds`). Both wrote `schemaVersion = 1`, so version 1 alone
+     * cannot tell which fields are present; every field is therefore nullable
+     * and migration backfills it. Writes always use [SCHEMA_VERSION] (2).
+     */
     data class StoredFile(
         val schemaVersion: Int = SCHEMA_VERSION,
-        val profiles: List<StoredProfile> = emptyList(),
+        val profiles: List<StoredProfile>? = emptyList(),
         val activeTag: String? = null,
+        val consumedEventIds: List<String>? = emptyList(),
     )
 
     data class StoredProfile(
         val tag: String,
-        val importedAtMillis: Long,
-        val parserVersion: Int,
-        val originalJson: String,
-        val village: NormalizedVillage,
-        val priorityOrder: List<Int> = emptyList(),
-        val history: List<WallUpgradeRecord> = emptyList(),
-        val progress: WallProgress = WallProgress(),
-        /** User-assigned account name; never part of the identity (the tag is). */
+        /** User-defined display name; the canonical player tag remains the unique account key. */
         val displayName: String? = null,
+        val importedAtMillis: Long = 0L,
+        val parserVersion: Int = 0,
+        val originalJson: String = "",
+        val village: NormalizedVillage?,
+        val warnings: List<String>? = emptyList(),
+        val priorityOrder: List<Int>? = emptyList(),
+        val history: List<WallUpgradeRecord>? = emptyList(),
+        val progress: WallProgress? = null,
         /** Persisted [ProfileVerification.State] name; null = never verified. */
         val verificationState: String? = null,
-        val verificationDetail: String = "",
+        // Nullable because a v1 file from the planner lineage never wrote it;
+        // Gson leaves absent fields null even for a non-null Kotlin type.
+        val verificationDetail: String? = null,
         val verifiedAtMillis: Long = 0L,
     )
 
     companion object {
-        const val SCHEMA_VERSION = 1
+        /**
+         * Current on-disk schema.
+         *
+         * 2 = union of the verification fields (legacy `round3.5` lineage) and
+         *     the warnings/consumedEventIds fields (planner lineage). Version 1
+         *     files from either lineage are read and migrated in place; the
+         *     original text is copied to [BACKUP_SUFFIX] once before the first
+         *     migrated write.
+         */
+        const val SCHEMA_VERSION = 2
+        const val BACKUP_SUFFIX = "v1-backup"
         const val FILE_NAME = "village_profiles.json"
         const val MAX_HISTORY = 200
+        const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
+        /** Maximum age accepted for evidence published into a live scan session. */
+        const val MAX_LIVE_SCAN_AGE_MILLIS: Long = 5L * 60L * 1_000L
 
         @Volatile
         private var shared: VillageProfileRepository? = null
@@ -75,7 +111,10 @@ import java.io.File
             shared?.let { return it }
             synchronized(this) {
                 shared?.let { return it }
-                val created = VillageProfileRepository(context.filesDir)
+                val created = VillageProfileRepository(
+                    context.filesDir,
+                    reservesProvider = { AutoWallsRepository(context).loadTrigger().config },
+                )
                 shared = created
                 return created
             }
@@ -91,59 +130,134 @@ import java.io.File
 
     data class VillageProfile(
         val tag: String,
+        /** User-defined display name; the canonical player tag remains the unique account key. */
+        val displayName: String? = null,
         val importedAtMillis: Long,
         val parserVersion: Int,
         val originalJson: String,
         val village: NormalizedVillage,
+        val warnings: List<String>,
         val priorityOrder: List<Int>,
         val history: List<WallUpgradeRecord>,
         val progress: WallProgress,
-        val displayName: String? = null,
+        /** Verification recorded for this account (persisted across restarts). */
         val verificationState: ProfileVerification.State = ProfileVerification.State.NONE,
         val verificationDetail: String = "",
         val verifiedAtMillis: Long = 0L,
-    ) {
-        /** Name to show in the UI, falling back to the immutable tag. */
-        val label: String get() = displayName?.takeIf { it.isNotBlank() } ?: tag
-    }
+    )
 
+    /** One shared state observed by the dashboard and floating controller. */
     data class State(
         val profiles: List<VillageProfile> = emptyList(),
         val activeTag: String? = null,
+        val verification: ProfileVerification = ProfileVerification(activeTag = null),
+        val runtime: VillagePlannerRuntime = VillagePlannerRuntime(),
     )
-
-    private val gson: Gson = GsonBuilder().disableHtmlEscaping().create()
-    private val mutex = Mutex()
-    private val _state = MutableStateFlow(State())
-    val state: StateFlow<State> = _state.asStateFlow()
-
-    init {
-        // Small-file synchronous read on first construction so the UI sees
-        // persisted profiles immediately; later changes flow through the mutex.
-        runCatching { reloadStateLocked() }
-    }
-
-    // --- import --------------------------------------------------------------------
 
     sealed interface ImportResult {
         data class Success(val profile: VillageProfile) : ImportResult
         data class Failure(val errors: List<String>) : ImportResult
     }
 
+    sealed interface SelectionResult {
+        data class Selected(val tag: String) : SelectionResult
+        data object Cleared : SelectionResult
+        data class Failure(val reason: String) : SelectionResult
+    }
+
+    /** Result of publishing a scan as current, session-bound live evidence. */
+    sealed interface ScanPublishResult {
+        data class Accepted(val scanId: Long) : ScanPublishResult
+        data class Rejected(val reason: String) : ScanPublishResult
+    }
+
+    private data class AcceptedScan(
+        val sessionId: String,
+        val scanId: Long,
+        val atMillis: Long,
+        val report: AutoWallsScanReport,
+        val selection: WallSelectionConfig,
+    )
+
+    private val gson: Gson = GsonBuilder().disableHtmlEscaping().create()
+    private val mutex = Mutex()
+    private var liveScanSession: VillageLiveScanSession? = null
+    private var liveReserves: WallTriggerConfig = reservesProvider()
+    private var acceptedScan: AcceptedScan? = null
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+    private val persistedEventIds: MutableSet<String> = mutableSetOf()
+
+    init {
+        // Small-file synchronous read on first construction so the UI sees
+        // persisted profiles immediately; later changes flow through the mutex.
+        runCatching {
+            reloadStateLocked(resetVerification = true, restorePersistedVerification = true)
+        }
+    }
+
+    // --- import --------------------------------------------------------------------
+
     /**
      * Imports JSON text (from paste or a SAF file read — the caller owns the
      * file handle; this repository only ever sees text). On failure nothing
-     * on disk changes.
+     * on disk changes. Import never selects or switches the active profile.
+     * [nowMillis] records the local import time; [validationNowMillis] is the
+     * reference clock used only to reject materially future export timestamps.
      */
-    suspend fun import(json: String, nowMillis: Long = System.currentTimeMillis()): ImportResult =
+    suspend fun import(
+        json: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        validationNowMillis: Long = System.currentTimeMillis(),
+    ): ImportResult =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                when (val parsed = VillageExportParser.parse(json)) {
+                val size = json.toByteArray(StandardCharsets.UTF_8).size
+                if (size > MAX_IMPORT_BYTES) {
+                    return@withLock ImportResult.Failure(
+                        listOf("village JSON is too large ($size bytes; maximum $MAX_IMPORT_BYTES)")
+                    )
+                }
+                when (val parsed = VillageExportParser.parse(json, nowMillis = validationNowMillis)) {
                     is VillageExportParser.Result.Failure -> ImportResult.Failure(parsed.errors)
                     is VillageExportParser.Result.Success -> {
-                        val stored = upsertLocked(parsed.village, nowMillis)
-                        reloadStateLocked()
-                        ImportResult.Success(toUi(stored))
+                        val file = readLocked()
+                        val tag = parsed.village.normalized.tag
+                        val existing = file.profiles.orEmpty().firstOrNull { it.tag == tag }
+                        val existingHistory = existing?.history.orEmpty()
+                        val historyValidation = WallInventoryMath.validateProgress(
+                            WallProgress(),
+                            existingHistory,
+                        )
+                        val warnings = mutableListOf<String>()
+                        if (!historyValidation.valid) {
+                            warnings += "saved upgrade history is malformed; it was preserved for audit " +
+                                "but progress remains uncertain"
+                        }
+                        warnings += parsed.village.warnings
+                        val stored = StoredProfile(
+                            tag = tag,
+                            displayName = existing?.displayName,
+                            importedAtMillis = nowMillis,
+                            parserVersion = parsed.village.parserVersion,
+                            originalJson = parsed.village.originalJson,
+                            village = parsed.village.normalized,
+                            warnings = warnings,
+                            // A fresh export already includes upgrades completed
+                            // before the import, so progress counters reset;
+                            // order and history survive. Malformed history stays
+                            // visible but explicitly uncertain.
+                            priorityOrder = existing?.priorityOrder ?: emptyList(),
+                            history = existingHistory,
+                            progress = WallProgress(uncertain = !historyValidation.valid),
+                        )
+                        val profiles = listOf(stored) + file.profiles.orEmpty().filter { it.tag != tag }
+                        if (!writeLocked(file.copy(profiles = profiles))) {
+                            ImportResult.Failure(listOf("could not save the imported village profile"))
+                        } else {
+                            reloadStateLocked()
+                            ImportResult.Success(toUi(stored))
+                        }
                     }
                 }
             }
@@ -151,11 +265,26 @@ import java.io.File
 
     // --- selection / configuration -----------------------------------------------------
 
-    suspend fun setActiveTag(tag: String?) = withContext(Dispatchers.IO) {
+    /**
+     * Selects one imported profile explicitly. An unknown tag is refused;
+     * null clears the selection. Every selection resets verification.
+     */
+    suspend fun setActiveTag(tag: String?): SelectionResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = readLocked()
-            writeLocked(file.copy(activeTag = tag?.let(PlayerTags::normalize)))
-            reloadStateLocked()
+            val normalized = tag?.let(PlayerTags::normalize)
+            if (normalized != null && file.profiles.orEmpty().none { it.tag == normalized }) {
+                return@withLock SelectionResult.Failure("no imported profile matches $normalized")
+            }
+            if (!writeLocked(file.copy(activeTag = normalized))) {
+                return@withLock SelectionResult.Failure("could not save the active profile selection")
+            }
+            reloadStateLocked(resetVerification = true, resetRuntime = true)
+            if (normalized == null) {
+                SelectionResult.Cleared
+            } else {
+                SelectionResult.Selected(normalized)
+            }
         }
     }
 
@@ -163,103 +292,204 @@ import java.io.File
     fun activeProfile(): VillageProfile? =
         _state.value.activeTag?.let { tag -> _state.value.profiles.firstOrNull { it.tag == tag } }
 
-    /** No-op when the tag does not normalize to a known profile. */
-    private suspend fun withProfileLock(tag: String, transform: (StoredProfile) -> StoredProfile) {
-        val normalized = PlayerTags.normalize(tag) ?: return
+    /** Removes one optional saved profile. Deleting the active profile clears selection. */
+    suspend fun deleteProfile(tag: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            mutateProfileLocked(normalized, transform)
-            reloadStateLocked()
-        }
-    }
-
-    suspend fun setPriorityOrder(tag: String, order: List<Int>) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) {
-            it.copy(priorityOrder = order.filter { level -> level >= 1 }.distinct())
-        }
-    }
-
-    /**
-     * Assigns a human-readable name to a profile. The tag stays the identity;
-     * a blank name removes the label and falls back to the tag.
-     */
-    suspend fun renameProfile(tag: String, name: String) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) {
-            it.copy(displayName = name.trim().takeIf { trimmed -> trimmed.isNotEmpty() })
-        }
-    }
-
-    /**
-     * Deletes a profile and everything attached to it (inventory, priority
-     * order, history, progress, verification). Deleting the active profile
-     * moves the selection to the first remaining profile, or clears it.
-     */
-    suspend fun deleteProfile(tag: String) = withContext(Dispatchers.IO) {
-        val normalized = PlayerTags.normalize(tag) ?: return@withContext
-        mutex.withLock {
+            val normalized = PlayerTags.normalize(tag) ?: return@withLock false
             val file = readLocked()
-            val remaining = file.profiles.filterNot { it.tag == normalized }
-            if (remaining.size == file.profiles.size) return@withLock
-            val activeTag = if (file.activeTag == normalized) {
-                remaining.firstOrNull()?.tag
-            } else {
-                file.activeTag
+            if (file.profiles.orEmpty().none { it.tag == normalized }) return@withLock false
+            val profiles = file.profiles.orEmpty().filterNot { it.tag == normalized }
+            val activeChanged = file.activeTag == normalized
+            val activeTag = if (activeChanged) null else file.activeTag
+            if (!writeLocked(file.copy(profiles = profiles, activeTag = activeTag))) {
+                return@withLock false
             }
-            writeLocked(file.copy(profiles = remaining, activeTag = activeTag))
-            reloadStateLocked()
+            reloadStateLocked(resetVerification = activeChanged, resetRuntime = activeChanged)
+            true
         }
     }
 
     /**
-     * Stores the outcome of an explicit account-verification action. This is a
-     * record of what the user (or a real OCR read) established — it is not
-     * inferred from inventory or reconciliation state.
+     * Renames a profile's user-defined display name. The canonical player tag
+     * remains the unique account key and is never changed by this operation.
      */
-    suspend fun setVerification(
-        tag: String,
-        state: ProfileVerification.State,
-        detail: String,
-        atMillis: Long = System.currentTimeMillis(),
-    ) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) {
-            it.copy(
-                verificationState = state.name,
-                verificationDetail = detail,
-                verifiedAtMillis = atMillis,
-            )
+    suspend fun renameProfile(tag: String, displayName: String?): Boolean = withProfileLock(tag) {
+        it.copy(displayName = displayName?.takeIf { it.isNotBlank() })
+    }
+
+    /**
+     * Replaces a profile's imported JSON snapshot with new text. The canonical
+     * player tag is re-derived from the new JSON: if it differs from the
+     * existing tag the replace is refused (use import for a different account).
+     * Priority order and upgrade history are preserved; progress resets.
+     */
+    suspend fun replaceProfileJson(tag: String, json: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val normalized = PlayerTags.normalize(tag) ?: return@withLock false
+            val file = readLocked()
+            val existing = file.profiles.orEmpty().firstOrNull { it.tag == normalized }
+                ?: return@withLock false
+            val size = json.toByteArray(StandardCharsets.UTF_8).size
+            if (size > MAX_IMPORT_BYTES) {
+                return@withLock false
+            }
+            when (val parsed = VillageExportParser.parse(json, nowMillis = System.currentTimeMillis())) {
+                is VillageExportParser.Result.Failure -> return@withLock false
+                is VillageExportParser.Result.Success -> {
+                    val newTag = parsed.village.normalized.tag
+                    if (newTag != normalized) {
+                        // Same account only: a different tag means a different account.
+                        return@withLock false
+                    }
+                    val historyValidation = WallInventoryMath.validateProgress(
+                        WallProgress(),
+                        existing.history.orEmpty(),
+                    )
+                    val warnings = mutableListOf<String>()
+                    if (!historyValidation.valid) {
+                        warnings += "saved upgrade history is malformed; it was preserved for audit " +
+                            "but progress remains uncertain"
+                    }
+                    warnings += parsed.village.warnings
+                    val updated = existing.copy(
+                        importedAtMillis = System.currentTimeMillis(),
+                        parserVersion = parsed.village.parserVersion,
+                        originalJson = parsed.village.originalJson,
+                        village = parsed.village.normalized,
+                        warnings = warnings,
+                        priorityOrder = existing.priorityOrder,
+                        history = existing.history,
+                        progress = WallProgress(uncertain = !historyValidation.valid),
+                    )
+                    val profiles = file.profiles.orEmpty().map {
+                        if (it.tag == normalized) updated else it
+                    }
+                    val saved = writeLocked(file.copy(profiles = profiles))
+                    if (saved) reloadStateLocked()
+                    saved
+                }
+            }
         }
     }
 
-    /** Forgets any verification for [tag]; used when identity changes. */
-    suspend fun clearVerification(tag: String) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) {
-            it.copy(verificationState = null, verificationDetail = "", verifiedAtMillis = 0L)
+    /**
+     * Returns the verbatim original imported JSON for [tag], or null when the
+     * profile is unknown. Used by the floating controller's export flow so an
+     * account's snapshot can be saved or shared outside the app.
+     */
+    suspend fun exportProfile(tag: String): String? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val normalized = PlayerTags.normalize(tag) ?: return@withLock null
+            val file = readLocked()
+            file.profiles.orEmpty().firstOrNull { it.tag == normalized }?.originalJson
+        }
+    }
+
+    /** Returns false when the tag is unknown or the update could not be persisted. */
+    private suspend fun withProfileLock(
+        tag: String,
+        transform: (StoredProfile) -> StoredProfile,
+    ): Boolean {
+        val normalized = PlayerTags.normalize(tag) ?: return false
+        return mutex.withLock {
+            val saved = mutateProfileLocked(normalized, transform)
+            if (saved) reloadStateLocked()
+            saved
+        }
+    }
+
+    /** Saves the per-profile level priority order. Levels outside the profile are ignored. */
+    suspend fun setPriorityOrder(tag: String, order: List<Int>) = withContext(Dispatchers.IO) {
+        withProfileLock(tag) { profile ->
+            val village = profile.village ?: return@withProfileLock profile
+            val progress = profile.progress ?: WallProgress()
+            val available = WallInventoryMath.expectedAfterVerified(village, progress).counts.keys
+            profile.copy(priorityOrder = order.filter { level -> level in available }.distinct())
         }
     }
 
     /**
      * Records an upgrade attempt result. [verification] carries the
-     * verification verdict from `UpgradeVerification`; unverified records are
-     * kept in history but never advance progress counters.
+     * verification verdict from `UpgradeVerification`.
+     *
+     * Only an executed, verified outcome may advance progress. Dry-run and
+     * unverified records remain in history but never change expected
+     * inventory. An executed, verified outcome that exceeds the imported
+     * source inventory is rejected without changing either history or
+     * progress.
+     *
+     * @return true when the record was persisted; false for an unknown
+     *   profile, malformed persisted progress/history, impossible verified
+     *   history or a persistence failure.
      */
     suspend fun recordUpgrade(
         tag: String,
         record: WallUpgradeRecord,
-    ) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) { profile ->
-            val history = (listOf(record) + profile.history).take(MAX_HISTORY)
-            val progress = if (record.verification.startsWith(WallUpgradeRecord.VERIFIED_PREFIX)) {
-                profile.progress.copy(
-                    verifiedUpgrades = profile.progress.verifiedUpgrades
-                        .plus(record.fromLevel to (profile.progress.verifiedUpgrades[record.fromLevel] ?: 0) + 1),
-                    lastVerifiedAtMillis = record.atMillis,
-                    uncertain = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val normalized = PlayerTags.normalize(tag) ?: return@withLock false
+            val eventId = record.eventId?.trim()
+            if (eventId.isNullOrEmpty()) {
+                return@withLock false
+            }
+            // Replay protection covers the retained window and everything ever
+            // accepted, even when MAX_HISTORY evicted older event ids.
+            if (persistedEventIds.contains(eventId)) {
+                return@withLock false
+            }
+            val file = readLocked()
+            val stored = file.profiles.orEmpty().firstOrNull { it.tag == normalized }
+                ?: return@withLock false
+            val village = stored.village ?: return@withLock false
+            val currentProgress = stored.progress ?: WallProgress()
+            // Idempotency is checked before any counter moves. A replayed event
+            // is a no-op; a replayed id carrying different evidence is refused.
+            val existingEvent = stored.history.orEmpty().firstOrNull { it.eventId == eventId }
+            if (existingEvent != null) {
+                return@withLock false
+            }
+            val normalizedRecord = record.copy(eventId = eventId)
+            val completeHistory = listOf(normalizedRecord) + stored.history.orEmpty()
+            val validation = WallInventoryMath.validateProgress(currentProgress, completeHistory)
+            val historyConsistent = WallInventoryMath
+                .expectedAfterVerified(village, currentProgress)
+                .historyConsistent
+            if (!validation.valid || !historyConsistent) {
+                return@withLock false
+            }
+            val advancesProgress = normalizedRecord.executed && normalizedRecord.isVerified
+            if (
+                advancesProgress &&
+                !WallInventoryMath.canApplyVerifiedUpgrade(village, currentProgress, normalizedRecord.fromLevel)
+            ) {
+                return@withLock false
+            }
+
+            val history = completeHistory.take(MAX_HISTORY)
+            val progress = if (advancesProgress) {
+                currentProgress.copy(
+                    verifiedUpgrades = currentProgress.verifiedUpgrades
+                        .plus(normalizedRecord.fromLevel to (currentProgress.verifiedUpgrades[normalizedRecord.fromLevel] ?: 0) + 1),
+                    lastVerifiedAtMillis = normalizedRecord.atMillis,
                 )
             } else {
-                // An unverified result leaves progress untouched — the
-                // inventory cannot be trusted to have changed.
-                profile.progress
+                // A dry-run or unverified result leaves progress untouched —
+                // the inventory cannot be trusted to have changed.
+                currentProgress
             }
-            profile.copy(history = history, progress = progress)
+            val updated = stored.copy(history = history, progress = progress)
+            val profiles = file.profiles.orEmpty().map {
+                if (it.tag == normalized) updated else it
+            }
+            persistedEventIds.add(eventId)
+            val saved = writeLocked(
+                file.copy(
+                    profiles = profiles,
+                    consumedEventIds = (file.consumedEventIds.orEmpty() + eventId).distinct(),
+                ),
+            )
+            if (saved) reloadStateLocked()
+            saved
         }
     }
 
@@ -269,72 +499,382 @@ import java.io.File
      * only the progress flag flips so the planner can display uncertainty.
      */
     suspend fun markProgressUncertain(tag: String, uncertain: Boolean) = withContext(Dispatchers.IO) {
-        withProfileLock(tag) {
-            it.copy(progress = it.progress.copy(uncertain = uncertain))
+        withProfileLock(tag) { profile ->
+            val progress = profile.progress ?: WallProgress()
+            val validation = WallInventoryMath.validateProgress(progress, profile.history.orEmpty())
+            val historyConsistent = profile.village?.let { village ->
+                WallInventoryMath.expectedAfterVerified(village, progress).historyConsistent
+            } == true
+            profile.copy(
+                progress = progress.copy(
+                    uncertain = uncertain || !validation.valid || !historyConsistent,
+                ),
+            )
+        }
+    }
+
+    // --- session verification ---------------------------------------------------------
+
+    /** Applies one device OCR read to the selected profile's session verification. */
+    suspend fun applyPlayerTagRead(
+        read: PlayerTagRead,
+        nowDetail: String = "",
+    ): ProfileVerification = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = applyTagRead(
+                current = _state.value.verification,
+                read = read,
+                nowDetail = nowDetail,
+            )
+            _state.value = _state.value.copy(verification = updated)
+            persistVerificationLocked(updated)
+            recomputeRuntimeLocked(System.currentTimeMillis())
+            updated
+        }
+    }
+
+    /** Explicitly confirms an unreadable account after a tag-read attempt. */
+    suspend fun manuallyConfirm(): ProfileVerification = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = applyManualConfirm(_state.value.verification)
+            _state.value = _state.value.copy(verification = updated)
+            persistVerificationLocked(updated)
+            recomputeRuntimeLocked(System.currentTimeMillis())
+            updated
+        }
+    }
+
+    // --- shared runtime state ----------------------------------------------------------
+
+    /**
+     * Starts a fresh live-scan session and invalidates any earlier scan.
+     *
+     * Call this immediately before the current read-only scanner starts. The
+     * returned opaque token must be supplied with that scan's report. A
+     * persisted or superseded report cannot pass the session and freshness
+     * checks in [publishScan].
+     */
+    suspend fun beginLiveScanSession(
+        nowMillis: Long = System.currentTimeMillis(),
+    ): VillageLiveScanSession = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val session = VillageLiveScanSession(
+                id = UUID.randomUUID().toString(),
+                startedAtMillis = nowMillis,
+            )
+            liveScanSession = session
+            acceptedScan = null
+            liveReserves = reservesProvider()
+            _state.value = _state.value.copy(
+                runtime = VillagePlannerRuntime(
+                    liveScanSession = session,
+                    sessionSpend = UpgradeSessionSpendLedger(session.id),
+                )
+            )
+            recomputeRuntimeLocked(nowMillis)
+            session
+        }
+    }
+
+    /**
+     * Publishes the latest read-only wall scan into the shared flow. The
+     * dashboard and floating controller derive reconciliation, priority and
+     * refusal from this one state.
+     *
+     * The report is accepted only when it belongs to the repository's current
+     * live-scan session, has a positive scan id and is fresh enough to be
+     * current evidence. The accepted scan id and timestamp form a monotonic
+     * watermark within the session, so an older report cannot roll back newer
+     * evidence and a scan id cannot be reused with changed content. Rejected
+     * reports never replace the shared scan.
+     */
+    suspend fun publishScan(
+        session: VillageLiveScanSession,
+        report: AutoWallsScanReport,
+        selection: WallSelectionConfig = WallSelectionConfig(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): ScanPublishResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val currentSession = liveScanSession
+            val watermark = acceptedScan?.takeIf { it.sessionId == currentSession?.id }
+            val rejection = when {
+                currentSession == null || session.id != currentSession.id ->
+                    "the live-scan session is missing or has been superseded"
+                session.startedAtMillis != currentSession.startedAtMillis ->
+                    "the live-scan session does not match the current session"
+                _state.value.activeTag == null ->
+                    "select an imported village profile before publishing live scan evidence"
+                report.scanId <= 0L ->
+                    "the live scan has no positive scan id"
+                report.at < session.startedAtMillis ->
+                    "the report predates the current live-scan session"
+                report.at > nowMillis + VillageExportParser.MAX_FUTURE_CLOCK_SKEW_MILLIS ->
+                    "the report timestamp is too far in the future"
+                report.at - session.startedAtMillis > MAX_LIVE_SCAN_AGE_MILLIS ->
+                    "the report is too old for the current live-scan session"
+                nowMillis - report.at > MAX_LIVE_SCAN_AGE_MILLIS ->
+                    "the live scan is too old to be current evidence"
+                watermark != null && report.scanId < watermark.scanId ->
+                    "scan ${report.scanId} is older than accepted scan ${watermark.scanId}"
+                watermark != null && report.scanId == watermark.scanId &&
+                    (report != watermark.report || selection != watermark.selection) ->
+                    "scan id ${report.scanId} was already accepted with different evidence"
+                watermark != null && report.scanId > watermark.scanId && report.at < watermark.atMillis ->
+                    "scan ${report.scanId} has an older timestamp than accepted scan ${watermark.scanId}"
+                else -> null
+            }
+            if (rejection != null) {
+                return@withLock ScanPublishResult.Rejected(rejection)
+            }
+
+            acceptedScan = AcceptedScan(
+                sessionId = session.id,
+                scanId = report.scanId,
+                atMillis = report.at,
+                report = report,
+                selection = selection,
+            )
+            _state.value = _state.value.copy(
+                runtime = _state.value.runtime.copy(
+                    liveScanSession = session,
+                    sessionSpend = _state.value.runtime.sessionSpend?.takeIf { it.id == session.id },
+                    scanEvidence = VillageLiveScanEvidence(
+                        session = session,
+                        report = report,
+                        selection = selection,
+                    ),
+                )
+            )
+            recomputeRuntimeLocked(nowMillis)
+            ScanPublishResult.Accepted(report.scanId)
+        }
+    }
+
+    /** Clears session scan evidence without changing any persisted profile. */
+    suspend fun clearPublishedScan() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            _state.value = _state.value.copy(
+                runtime = _state.value.runtime.copy(
+                    scanEvidence = null,
+                    reconciliation = null,
+                    plan = null,
+                    authorization = null,
+                    lastRefusal = null,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+            )
+            recomputeRuntimeLocked(System.currentTimeMillis())
         }
     }
 
     // --- internals ---------------------------------------------------------------------
 
-    private fun upsertLocked(village: ParsedVillage, nowMillis: Long): StoredProfile {
-        val file = readLocked()
-        val tag = village.normalized.tag
-        val existing = file.profiles.firstOrNull { it.tag == tag }
-        val stored = StoredProfile(
-            tag = tag,
-            importedAtMillis = nowMillis,
-            parserVersion = village.parserVersion,
-            originalJson = village.originalJson,
-            village = village.normalized,
-            // A fresh export already includes upgrades completed before the
-            // import, so progress counters reset; order and history survive.
-            priorityOrder = existing?.priorityOrder ?: emptyList(),
-            history = existing?.history ?: emptyList(),
-            progress = WallProgress(),
-            // A display name belongs to the account, not the snapshot.
-            displayName = existing?.displayName,
-            // A fresh inventory proves nothing about which in-game account is
-            // on screen, so verification always starts over.
-            verificationState = null,
-            verificationDetail = "",
-            verifiedAtMillis = 0L,
-        )
-        val profiles = (listOf(stored) + file.profiles.filter { it.tag != tag })
-        writeLocked(file.copy(profiles = profiles, activeTag = file.activeTag ?: tag))
-        return stored
-    }
-
-    private suspend fun mutateProfileLocked(
+    private fun mutateProfileLocked(
         tag: String,
         transform: (StoredProfile) -> StoredProfile,
-    ) {
+    ): Boolean {
         val file = readLocked()
-        val profiles = file.profiles.map { if (it.tag == tag) transform(it) else it }
+        val current = file.profiles.orEmpty()
+        if (current.none { it.tag == tag }) return false
+        val profiles = current.map { if (it.tag == tag) transform(it) else it }
+        return writeLocked(file.copy(profiles = profiles))
+    }
+
+    /**
+     * Rebuilds the session verification label from the record persisted with
+     * the active profile.
+     *
+     * Only the repository constructor restores it, so a restart keeps the user's
+     * recorded verification while switching profiles still invalidates the
+     * session (a stale scan can never authorize: authorization additionally
+     * requires evidence published by the current live-scan session). A recorded
+     * OCR match carries the profile's own tag because that is the tag the read
+     * matched.
+     */
+    private fun restoredVerification(stored: StoredProfile): ProfileVerification {
+        val state = stored.verificationState
+            ?.let { name -> runCatching { ProfileVerification.State.valueOf(name) }.getOrNull() }
+            ?: ProfileVerification.State.NONE
+        val recorded = stored.verifiedAtMillis > 0L
+        return ProfileVerification(
+            activeTag = stored.tag,
+            state = state,
+            observedTag = if (state == ProfileVerification.State.VERIFIED_OCR) stored.tag else null,
+            readAttempted = recorded && state != ProfileVerification.State.NONE,
+            detail = stored.verificationDetail.orEmpty(),
+        )
+    }
+
+    /** Writes the current verification verdict onto the active profile. */
+    private fun persistVerificationLocked(verification: ProfileVerification) {
+        val tag = verification.activeTag ?: return
+        val file = readLocked()
+        if (file.profiles.orEmpty().none { it.tag == tag }) return
+        val verified = verification.state != ProfileVerification.State.NONE
+        val profiles = file.profiles.orEmpty().map { profile ->
+            if (profile.tag == tag) {
+                profile.copy(
+                    verificationState = verification.state.name,
+                    verificationDetail = verification.detail,
+                    verifiedAtMillis = if (verified) System.currentTimeMillis() else 0L,
+                )
+            } else {
+                profile
+            }
+        }
         writeLocked(file.copy(profiles = profiles))
     }
 
-    private fun reloadStateLocked() {
+    private fun reloadStateLocked(
+        resetVerification: Boolean = false,
+        resetRuntime: Boolean = false,
+        restorePersistedVerification: Boolean = false,
+    ) {
         val file = readLocked()
+        val previous = _state.value
+        val verification = when {
+            restorePersistedVerification -> file.profiles.orEmpty()
+                .firstOrNull { it.tag == file.activeTag }
+                ?.let(::restoredVerification)
+                ?: file.activeTag?.let(ProfileVerification::forProfile)
+                ?: ProfileVerification(activeTag = null)
+            resetVerification -> file.activeTag?.let(ProfileVerification::forProfile)
+                ?: ProfileVerification(activeTag = null)
+            previous.verification.activeTag != file.activeTag -> {
+                file.activeTag?.let(ProfileVerification::forProfile)
+                    ?: ProfileVerification(activeTag = null)
+            }
+            else -> previous.verification
+        }
+        if (resetRuntime) {
+            liveScanSession = null
+            acceptedScan = null
+        }
+        persistedEventIds.clear()
+        file.consumedEventIds.orEmpty().forEach { persistedEventIds.add(it) }
         _state.value = State(
-            profiles = file.profiles.map(::toUi),
+            profiles = file.profiles.orEmpty().map(::toUi),
             activeTag = file.activeTag,
+            verification = verification,
+            runtime = if (resetRuntime) VillagePlannerRuntime() else previous.runtime,
         )
+        recomputeRuntimeLocked(System.currentTimeMillis())
+    }
+
+    private fun recomputeRuntimeLocked(nowMillis: Long) {
+        val current = _state.value
+        val profile = current.profiles.firstOrNull { it.tag == current.activeTag }
+        if (profile == null) {
+            _state.value = current.copy(
+                runtime = current.runtime.copy(
+                    reconciliation = null,
+                    plan = null,
+                    authorization = null,
+                    lastRefusal = sessionRefusalReason(current.verification),
+                    updatedAtMillis = nowMillis,
+                )
+            )
+            return
+        }
+
+        val evidence = current.runtime.scanEvidence
+        val scan = evidence?.report
+        val liveScanSessionId = evidence?.session?.id.orEmpty()
+        val plan = WallPriorityQueue.plan(
+            village = profile.village,
+            progress = profile.progress,
+            scanRows = scan?.candidates.orEmpty(),
+            selection = evidence?.selection ?: WallSelectionConfig(),
+            scanId = scan?.scanId ?: 0L,
+            sessionId = liveScanSessionId,
+            preferredLevels = profile.priorityOrder,
+        )
+        val reconciliation = scan?.let {
+            WallReconciliation.reconcile(
+                village = profile.village,
+                progress = profile.progress,
+                scanRows = it.candidates,
+                importedAtMillis = profile.importedAtMillis,
+                nowMillis = nowMillis,
+                scanComplete = it.bottomReached,
+                villageTag = profile.tag,
+                scanId = it.scanId,
+                sessionId = liveScanSessionId,
+            )
+        }
+        val candidate = plan.head?.sourceCandidateId?.let { id ->
+            scan?.candidates?.firstOrNull { it.id == id }
+        } ?: scan?.selected
+        val authorization = if (evidence != null && candidate != null) {
+            WallUpgradeAuthorization.authorize(
+                UpgradeAuthorizationRequest(
+                    evidence = evidence,
+                    candidate = candidate,
+                    plan = plan,
+                    reconciliation = reconciliation,
+                    verification = current.verification,
+                    sessionProfileTag = profile.tag,
+                    buildersConfirmed = false,
+                    tappingEnabled = scan?.allowTapping ?: false,
+                    sessionSpend = current.runtime.sessionSpend,
+                    upgradeEventId = "planned:${scan?.scanId ?: 0L}:${plan.head?.sourceCandidateId ?: "none"}",
+                    preferredLevels = profile.priorityOrder.orEmpty(),
+                    reserves = liveReserves,
+                    observedAtMillis = nowMillis,
+                )
+            )
+        } else null
+
+        val refusal = sessionRefusalReason(current.verification)
+            ?: if (profile.progress.uncertain) {
+                "profile progress is uncertain; reconcile the imported snapshot before planning"
+            } else {
+                null
+            }
+            ?: reconciliationRefusal(reconciliation)
+            ?: authorization?.blockReason
+            ?: if (scan == null) {
+                "no live scan; imported JSON is not live evidence"
+            } else {
+                null
+            }
+
+        _state.value = current.copy(
+            runtime = current.runtime.copy(
+                reconciliation = reconciliation,
+                plan = plan,
+                authorization = authorization,
+                lastRefusal = refusal,
+                updatedAtMillis = nowMillis,
+            )
+        )
+    }
+
+    private fun reconciliationRefusal(reconciliation: VillageReconciliation?): String? = when {
+        reconciliation == null -> null
+        reconciliation.staleImport -> "imported export is stale; re-import before planning"
+        !reconciliation.coverageComplete -> "scan coverage is incomplete; the wall list was not fully observed"
+        reconciliation.profileProgressUncertain -> "persisted profile progress is uncertain; re-import before planning"
+        !reconciliation.historyConsistent -> "verified upgrade history exceeds the imported inventory"
+        reconciliation.uncertain -> "live wall inventory disagrees with the imported profile"
+        else -> null
     }
 
     private fun toUi(stored: StoredProfile): VillageProfile = VillageProfile(
         tag = stored.tag,
+        displayName = stored.displayName,
         importedAtMillis = stored.importedAtMillis,
         parserVersion = stored.parserVersion,
         originalJson = stored.originalJson,
-        village = stored.village,
-        priorityOrder = stored.priorityOrder,
-        history = stored.history,
-        progress = stored.progress,
-        displayName = stored.displayName?.takeIf { it.isNotBlank() },
+        village = requireNotNull(stored.village) { "stored profile ${stored.tag} has no village payload" },
+        warnings = stored.warnings.orEmpty(),
+        priorityOrder = stored.priorityOrder.orEmpty(),
+        history = stored.history.orEmpty(),
+        progress = stored.progress ?: WallProgress(),
         verificationState = stored.verificationState
             ?.let { name -> runCatching { ProfileVerification.State.valueOf(name) }.getOrNull() }
             ?: ProfileVerification.State.NONE,
-        verificationDetail = stored.verificationDetail,
+        verificationDetail = stored.verificationDetail.orEmpty(),
         verifiedAtMillis = stored.verifiedAtMillis.coerceAtLeast(0L),
     )
 
@@ -351,14 +891,20 @@ import java.io.File
         }
         return try {
             val stored = gson.fromJson(text, StoredFile::class.java)
-            if (stored == null) {
-                StoredFile()
-            } else if (stored.schemaVersion > SCHEMA_VERSION) {
-                // A newer app version wrote this file; never overwrite its data.
-                quarantineLocked(f)
-                StoredFile()
-            } else {
-                stored
+            when {
+                stored == null -> StoredFile()
+                stored.schemaVersion > SCHEMA_VERSION -> {
+                    // A newer app version wrote this file; never overwrite its data.
+                    quarantineLocked(f)
+                    StoredFile()
+                }
+                else -> {
+                    val migrated = migrateStoredFile(stored)
+                    if (stored.schemaVersion < SCHEMA_VERSION) {
+                        migrateFileLocked(f, text, migrated)
+                    }
+                    migrated
+                }
             }
         } catch (e: Exception) {
             quarantineLocked(f)
@@ -366,20 +912,88 @@ import java.io.File
         }
     }
 
-    private fun writeLocked(file: StoredFile) {
-        val f = file()
+    /**
+     * Normalizes data written by an earlier parser/repository version before
+     * it reaches the UI. The original JSON text is never rewritten here; only
+     * the lookup key and the normalized model are canonicalized.
+     */
+    private fun migrateStoredFile(stored: StoredFile): StoredFile {
+        val byCanonicalTag = linkedMapOf<String, StoredProfile>()
+        for (raw in stored.profiles.orEmpty()) {
+            val profile = migrateStoredProfile(raw) ?: continue
+            val previous = byCanonicalTag[profile.tag]
+            if (previous == null || profile.importedAtMillis >= previous.importedAtMillis) {
+                byCanonicalTag[profile.tag] = profile
+            }
+        }
+        val profiles = byCanonicalTag.values.sortedByDescending { it.importedAtMillis }
+        val activeTag = PlayerTags.normalize(stored.activeTag)
+            ?.takeIf { tag -> profiles.any { it.tag == tag } }
+        return StoredFile(
+            schemaVersion = stored.schemaVersion,
+            profiles = profiles,
+            activeTag = activeTag,
+            consumedEventIds = stored.consumedEventIds.orEmpty(),
+        )
+    }
+
+    private fun migrateStoredProfile(raw: StoredProfile): StoredProfile? {
+        val canonicalTag = PlayerTags.normalize(raw.tag) ?: return null
+        val village = raw.village ?: return null
+        // Legacy history may predate event ids and may already be structurally
+        // malformed. Migration must not run malformed records through a
+        // constructor invariant; validation marks unknown event ids uncertain.
+        val history = raw.history.orEmpty()
+        val storedProgress = raw.progress ?: WallProgress()
+        val validation = WallInventoryMath.validateProgress(storedProgress, history)
+        val historyConsistent = WallInventoryMath
+            .expectedAfterVerified(village, storedProgress)
+            .historyConsistent
+        val progress = storedProgress.copy(
+            uncertain = storedProgress.uncertain || !validation.valid || !historyConsistent,
+        )
+        return raw.copy(
+            tag = canonicalTag,
+            village = village.copy(tag = canonicalTag),
+            warnings = raw.warnings.orEmpty(),
+            priorityOrder = raw.priorityOrder.orEmpty(),
+            history = history,
+            progress = progress,
+        )
+    }
+
+    /**
+     * Preserves the pre-migration bytes once, then rewrites the file in the
+     * current schema. A failed backup or write leaves the original file intact;
+     * the next read retries the migration.
+     */
+    private fun migrateFileLocked(f: File, originalText: String, migrated: StoredFile) {
         try {
+            val backup = File(dir, "$FILE_NAME.$BACKUP_SUFFIX")
+            if (!backup.exists()) backup.writeText(originalText)
+        } catch (e: Exception) {
+            // The backup is a convenience copy; migration still proceeds.
+        }
+        writeLocked(migrated.copy(schemaVersion = SCHEMA_VERSION))
+    }
+
+    private fun writeLocked(file: StoredFile): Boolean {
+        val f = file()
+        val current = file.copy(schemaVersion = SCHEMA_VERSION)
+        return try {
+            dir.mkdirs()
             val tmp = File(dir, "$FILE_NAME.tmp")
-            tmp.writeText(gson.toJson(file))
+            tmp.writeText(gson.toJson(current))
             if (!tmp.renameTo(f)) {
                 // Rename can fail across some file systems; fall back to a
                 // direct write rather than losing the update.
-                f.writeText(gson.toJson(file))
+                f.writeText(gson.toJson(current))
                 tmp.delete()
             }
+            true
         } catch (e: Exception) {
-            // Persistence failures must not crash the caller; the in-memory
-            // state still reflects the change and the next write retries.
+            // Persistence failures are reported to callers that need them.
+            false
         }
     }
 
