@@ -287,6 +287,140 @@ class VillageProfileSchemaMigrationTest {
         }
     }
 
+    /** A v1 copy of a real persisted file, as the scanner lineage would have written it. */
+    private suspend fun v1Text(): String {
+        val record = json(seededFile())
+        record.addProperty("schemaVersion", 1)
+        return record.toString()
+    }
+
+    @Test
+    fun `an interrupted migration keeps the v1 original and its backup, then retries`() = runBlocking {
+        val originalText = v1Text()
+        val target = Files.createTempDirectory("village-interrupted").toFile()
+        try {
+            target.mkdirs()
+            val live = profileFile(target)
+            live.writeText(originalText)
+            // Failure injection: the temp file the atomic write needs cannot be
+            // created, so the migration write fails exactly as it would on a
+            // full or read-only filesystem.
+            val blocker = File(target, "${VillageProfileRepository.FILE_NAME}.tmp")
+            assertTrue(blocker.mkdirs())
+
+            val repo = VillageProfileRepository(target)
+            // This launch still reads the data...
+            assertEquals(tag, repo.state.value.profiles.single().tag)
+            // ...and neither the original nor the backup was truncated.
+            assertEquals(originalText, live.readText())
+            val backup = File(target, "${VillageProfileRepository.FILE_NAME}.${VillageProfileRepository.BACKUP_SUFFIX}")
+            assertEquals(originalText, backup.readText())
+
+            // The next launch with a usable write path completes the migration.
+            assertTrue(blocker.delete())
+            val retried = VillageProfileRepository(target)
+            assertEquals(tag, retried.state.value.profiles.single().tag)
+            assertEquals(
+                VillageProfileRepository.SCHEMA_VERSION,
+                json(live).get("schemaVersion").asInt,
+            )
+            assertEquals(originalText, backup.readText())
+        } finally {
+            target.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `the v1 backup is written once and never overwritten`() = runBlocking {
+        val originalText = v1Text()
+        val target = Files.createTempDirectory("village-backup").toFile()
+        try {
+            target.mkdirs()
+            profileFile(target).writeText(originalText)
+            val backup = File(target, "${VillageProfileRepository.FILE_NAME}.${VillageProfileRepository.BACKUP_SUFFIX}")
+
+            VillageProfileRepository(target)
+            assertEquals(originalText, backup.readText())
+
+            // Later writes and launches keep the pre-migration bytes intact.
+            val repo = VillageProfileRepository(target)
+            repo.renameProfile(tag, "Renamed after migration")
+            val reopened = VillageProfileRepository(target)
+            assertEquals("Renamed after migration", reopened.state.value.profiles.single().displayName)
+            assertEquals(originalText, backup.readText())
+            assertEquals(
+                1,
+                target.listFiles().orEmpty().count {
+                    it.name == "${VillageProfileRepository.FILE_NAME}.${VillageProfileRepository.BACKUP_SUFFIX}"
+                },
+            )
+        } finally {
+            target.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a v1 record the schema cannot represent is preserved instead of rewritten away`() = runBlocking {
+        val record = json(seededFile())
+        record.addProperty("schemaVersion", 1)
+        val profiles = record.getAsJsonArray("profiles")
+        val orphan = JsonParser.parseString(profiles[0].asJsonObject.toString()).asJsonObject
+        orphan.addProperty("tag", "#ZZZZZZZZZ")
+        orphan.remove("village")
+        profiles.add(orphan)
+        val originalText = record.toString()
+
+        val target = Files.createTempDirectory("village-orphan").toFile()
+        try {
+            target.mkdirs()
+            val live = profileFile(target)
+            live.writeText(originalText)
+
+            val repo = VillageProfileRepository(target)
+            // Only the representable profile is loaded...
+            assertEquals(listOf(tag), repo.state.value.profiles.map { it.tag })
+            // ...but the v1 file still holds both records: it was not rewritten.
+            assertEquals(originalText, live.readText())
+            val onDisk = json(live)
+            assertEquals(1, onDisk.get("schemaVersion").asInt)
+            assertTrue(
+                onDisk.getAsJsonArray("profiles").any {
+                    it.asJsonObject.get("tag").asString == "#ZZZZZZZZZ"
+                },
+            )
+            // A dedicated copy survives even the next legitimate write.
+            val preserved = File(
+                target,
+                "${VillageProfileRepository.FILE_NAME}.${VillageProfileRepository.UNREPRESENTABLE_SUFFIX}",
+            )
+            assertTrue(preserved.exists())
+            assertEquals(originalText, preserved.readText())
+        } finally {
+            target.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a truncated file is quarantined with its bytes intact`() = runBlocking {
+        val truncated = """{"schemaVersion":1,"profiles":[{"tag":"#QP2YG0JRJ","village":"""
+        val target = Files.createTempDirectory("village-truncated").toFile()
+        try {
+            target.mkdirs()
+            val live = profileFile(target)
+            live.writeText(truncated)
+
+            val repo = VillageProfileRepository(target)
+            assertTrue(repo.state.value.profiles.isEmpty())
+            assertFalse(live.exists())
+            val quarantined = target.listFiles().orEmpty()
+                .filter { it.name.startsWith("${VillageProfileRepository.FILE_NAME}.corrupt-") }
+            assertEquals(1, quarantined.size)
+            assertEquals(truncated, quarantined.single().readText())
+        } finally {
+            target.deleteRecursively()
+        }
+    }
+
     @Test
     fun `already migrated files are not backed up again`() = runBlocking {
         seededFile()

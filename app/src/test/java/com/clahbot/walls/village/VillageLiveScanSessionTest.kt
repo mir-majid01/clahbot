@@ -1,12 +1,14 @@
 package com.clahbot.walls.village
 
 import com.clahbot.walls.AutoWallsScanReport
+import com.clahbot.walls.ScanOutcome
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallRowState
 import com.clahbot.walls.WallSelectionConfig
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -217,7 +219,102 @@ class VillageLiveScanSessionTest {
         assertNull(repo.state.value.runtime.scan)
     }
 
-    private fun report(at: Long): AutoWallsScanReport {
+    @Test
+    fun `a scan without a recorded account identity cannot become evidence`() = runBlocking {
+        repo.import(th13, nowMillis = 1_000L)
+        repo.setActiveTag("#QP2YG0JRJ")
+        val session = repo.beginLiveScanSession(nowMillis = 10_000L)
+
+        val result = repo.publishScan(
+            session = session,
+            report = report(at = 11_000L, profileTag = null),
+            selection = WallSelectionConfig(),
+            nowMillis = 11_000L,
+        )
+
+        assertTrue(result is VillageProfileRepository.ScanPublishResult.Rejected)
+        assertTrue(
+            (result as VillageProfileRepository.ScanPublishResult.Rejected)
+                .reason
+                .contains("identity"),
+        )
+        assertNull(repo.state.value.runtime.scan)
+    }
+
+    @Test
+    fun `a scan of another account is refused for the active profile`() = runBlocking {
+        repo.import(th13, nowMillis = 1_000L)
+        repo.setActiveTag("#QP2YG0JRJ")
+        val session = repo.beginLiveScanSession(nowMillis = 10_000L)
+
+        val result = repo.publishScan(
+            session = session,
+            report = report(at = 11_000L, profileTag = "#LGU09RPC9"),
+            selection = WallSelectionConfig(),
+            nowMillis = 11_000L,
+        )
+
+        assertTrue(result is VillageProfileRepository.ScanPublishResult.Rejected)
+        assertTrue(
+            (result as VillageProfileRepository.ScanPublishResult.Rejected)
+                .reason
+                .contains("belongs to"),
+        )
+        assertNull(repo.state.value.runtime.scan)
+    }
+
+    @Test
+    fun `an incomplete scan is shown but never authorizes an upgrade`() = runBlocking {
+        repo.import(th13, nowMillis = 1_000L)
+        repo.setActiveTag("#QP2YG0JRJ")
+        repo.applyPlayerTagRead(PlayerTagRead("#QP2YG0JRJ", tagShaped = true))
+        // Work near the export timestamp so an unrelated stale-import refusal
+        // cannot be confused with the incomplete-coverage refusal under test.
+        val now = repo.activeProfile()!!.village.timestamp * 1_000L + 5_000L
+        val session = repo.beginLiveScanSession(nowMillis = now - 1_000L)
+
+        val accepted = repo.publishScan(
+            session = session,
+            report = report(at = now).copy(
+                bottomReached = false,
+                outcome = ScanOutcome.PARTIAL_SCAN,
+            ),
+            selection = WallSelectionConfig(),
+            nowMillis = now,
+        )
+
+        assertTrue(accepted is VillageProfileRepository.ScanPublishResult.Accepted)
+        val runtime = repo.state.value.runtime
+        // Still displayed: the rows and the head of the queue are visible.
+        assertNotNull(runtime.scan)
+        assertNotNull(runtime.plan?.head)
+        // But never authorized, and the shared refusal names the reason.
+        val authorization = runtime.authorization
+        assertNotNull(authorization)
+        assertFalse(authorization!!.allowed)
+        assertTrue(authorization.failedChecks.any { it.name == "reconciliation complete" })
+        assertTrue(authorization.failedChecks.any { it.name == "scan reached bottom" })
+        assertTrue(runtime.lastRefusal!!.contains("coverage is incomplete"))
+    }
+
+    @Test
+    fun `restored verification cannot authorize an upgrade without current-session evidence`() = runBlocking {
+        repo.import(th13, nowMillis = 1_000L)
+        repo.setActiveTag("#QP2YG0JRJ")
+        repo.applyPlayerTagRead(PlayerTagRead("#QP2YG0JRJ", tagShaped = true))
+
+        val restarted = VillageProfileRepository(dir)
+
+        // The recorded label survives the restart...
+        assertTrue(restarted.state.value.verification.authorizesSession)
+        // ...but nothing from the previous process is live evidence.
+        assertNull(restarted.state.value.runtime.scanEvidence)
+        assertNull(restarted.state.value.runtime.authorization)
+        assertNull(restarted.state.value.runtime.plan?.head)
+        assertTrue(restarted.state.value.runtime.lastRefusal!!.contains("no live scan"))
+    }
+
+    private fun report(at: Long, profileTag: String? = "#QP2YG0JRJ"): AutoWallsScanReport {
         val row = WallCandidate(
             id = "row-13",
             level = 13,
@@ -246,6 +343,7 @@ class VillageLiveScanSessionTest {
             goldBalance = 20_000_000,
             elixirBalance = 20_000_000,
             scanId = 77L,
+            profileTag = profileTag,
         )
     }
 }

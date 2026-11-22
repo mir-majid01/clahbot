@@ -384,5 +384,6 @@ class VillagePlannerStageDTest {
         goldBalance = 20_000_000,
         elixirBalance = 20_000_000,
         scanId = 77L,
+        profileTag = "#QP2YG0JRJ",
     )
 }

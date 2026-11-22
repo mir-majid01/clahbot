@@ -98,6 +98,8 @@ class VillageProfileRepository internal constructor(
          */
         const val SCHEMA_VERSION = 2
         const val BACKUP_SUFFIX = "v1-backup"
+        /** Copy kept when a v1 file holds records the current schema cannot hold. */
+        const val UNREPRESENTABLE_SUFFIX = "v1-unrepresentable"
         const val FILE_NAME = "village_profiles.json"
         const val MAX_HISTORY = 200
         const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
@@ -597,13 +599,23 @@ class VillageProfileRepository internal constructor(
         mutex.withLock {
             val currentSession = liveScanSession
             val watermark = acceptedScan?.takeIf { it.sessionId == currentSession?.id }
+            val activeTag = _state.value.activeTag
+            val reportTag = PlayerTags.normalize(report.profileTag)
             val rejection = when {
                 currentSession == null || session.id != currentSession.id ->
                     "the live-scan session is missing or has been superseded"
                 session.startedAtMillis != currentSession.startedAtMillis ->
                     "the live-scan session does not match the current session"
-                _state.value.activeTag == null ->
+                activeTag == null ->
                     "select an imported village profile before publishing live scan evidence"
+                // Account identity is a property of the report itself, not of the
+                // caller: a scan that never recorded which account it read (or
+                // recorded another one) cannot become this profile's evidence,
+                // even though the repository knows the active tag.
+                reportTag == null ->
+                    "the live scan has no recorded account identity"
+                reportTag != activeTag ->
+                    "the live scan belongs to $reportTag, not the active profile $activeTag"
                 report.scanId <= 0L ->
                     "the live scan has no positive scan id"
                 report.at < session.startedAtMillis ->
@@ -901,7 +913,13 @@ class VillageProfileRepository internal constructor(
                 else -> {
                     val migrated = migrateStoredFile(stored)
                     if (stored.schemaVersion < SCHEMA_VERSION) {
-                        migrateFileLocked(f, text, migrated)
+                        // Records this schema cannot represent (no village payload,
+                        // unusable tag) are dropped from the in-memory state. Count
+                        // them first so the v1 bytes are never rewritten away.
+                        val unrepresentable = stored.profiles.orEmpty().count { raw ->
+                            PlayerTags.normalize(raw.tag) == null || raw.village == null
+                        }
+                        migrateFileLocked(text, migrated, unrepresentable)
                     }
                     migrated
                 }
@@ -967,12 +985,28 @@ class VillageProfileRepository internal constructor(
      * current schema. A failed backup or write leaves the original file intact;
      * the next read retries the migration.
      */
-    private fun migrateFileLocked(f: File, originalText: String, migrated: StoredFile) {
+    private fun migrateFileLocked(
+        originalText: String,
+        migrated: StoredFile,
+        unrepresentable: Int,
+    ) {
         try {
             val backup = File(dir, "$FILE_NAME.$BACKUP_SUFFIX")
             if (!backup.exists()) backup.writeText(originalText)
         } catch (e: Exception) {
             // The backup is a convenience copy; migration still proceeds.
+        }
+        if (unrepresentable > 0) {
+            // Rewriting would silently drop those records from disk, so keep the
+            // original v1 file untouched and preserve a second copy for later
+            // recovery. The file is re-evaluated (read-only) on each launch.
+            try {
+                val preserved = File(dir, "$FILE_NAME.$UNREPRESENTABLE_SUFFIX")
+                if (!preserved.exists()) preserved.writeText(originalText)
+            } catch (e: Exception) {
+                // The untouched original is still the recovery copy.
+            }
+            return
         }
         writeLocked(migrated.copy(schemaVersion = SCHEMA_VERSION))
     }
