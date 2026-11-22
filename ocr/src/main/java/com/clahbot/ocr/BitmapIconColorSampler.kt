@@ -4,10 +4,16 @@ import android.graphics.Bitmap
 import android.graphics.Color
 
 /**
- * Samples the resource icon immediately to the right of a row number.
+ * Samples the resource icon immediately beside a row number (either side).
  * Neutral text, panel art and the battlefield are ignored; the saturated coin
  * or elixir blob wins. Loot rows without a recognised icon are dropped rather
  * than assigned by position, which also excludes the Sour Elixir panel.
+ *
+ * The icon is sampled on BOTH sides of the number, because the wall panel can
+ * render the cost icon before the amount instead of after it. When the two
+ * sides disagree (a neighbouring column's icon inside one of the windows), the
+ * answer is `null` — an ambiguous resource is unknown, and an unknown resource
+ * is never treated as gold, elixir, affordable or free.
  */
 class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
 
@@ -15,9 +21,42 @@ class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
         val sampleHeight = (numberBox.height * 1.4f).toInt().coerceIn(24, 96)
         val sampleWidth = (numberBox.height * 2.0f).toInt().coerceIn(32, 150)
         val gap = maxOf(6, numberBox.height / 4)
-        val left = (numberBox.right + gap).coerceAtLeast(0)
-        val top = (numberBox.centerY - sampleHeight / 2).coerceAtLeast(0)
-        val right = (left + sampleWidth).coerceAtMost(bitmap.width)
+        val right = classifyWindow(
+            left = (numberBox.right + gap).coerceAtLeast(0),
+            width = sampleWidth,
+            centerY = numberBox.centerY,
+            sampleHeight = sampleHeight,
+        )
+        val left = classifyWindow(
+            left = (numberBox.left - gap - sampleWidth).coerceAtLeast(0),
+            width = sampleWidth,
+            centerY = numberBox.centerY,
+            sampleHeight = sampleHeight,
+        )
+        return combine(left, right)
+    }
+
+    /**
+     * Two windows that name different resources prove nothing about THIS
+     * number's icon: the wider sample can reach a neighbouring column. Refuse
+     * instead of voting, so a purple cost cannot be reported as gold because a
+     * coin happened to sit nearby.
+     */
+    private fun combine(left: ResourceKind?, right: ResourceKind?): ResourceKind? = when {
+        left == null -> right
+        right == null -> left
+        left == right -> left
+        else -> null
+    }
+
+    private fun classifyWindow(
+        left: Int,
+        width: Int,
+        centerY: Int,
+        sampleHeight: Int,
+    ): ResourceKind? {
+        val top = (centerY - sampleHeight / 2).coerceAtLeast(0)
+        val right = (left + width).coerceAtMost(bitmap.width)
         val bottom = (top + sampleHeight).coerceAtMost(bitmap.height)
         if (right - left < 3 || bottom - top < 3) return null
 

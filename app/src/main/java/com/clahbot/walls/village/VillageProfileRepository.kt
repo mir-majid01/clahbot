@@ -84,6 +84,28 @@ class VillageProfileRepository internal constructor(
         // Gson leaves absent fields null even for a non-null Kotlin type.
         val verificationDetail: String? = null,
         val verifiedAtMillis: Long = 0L,
+        /**
+         * Audit record written when a re-import deliberately replaced an older
+         * (or differently-timed) source snapshot while progress existed. It is
+         * kept in the profile so the transition can be reviewed later; it never
+         * restores or replays the old progress.
+         */
+        val baseline: BaselineTransition? = null,
+    )
+
+    /**
+     * One auditable source-snapshot transition. [previousVerified] is a copy of
+     * the ledger that was reset, not a live counter: the imported JSON is still
+     * the only source of truth for inventory.
+     */
+    data class BaselineTransition(
+        val atMillis: Long,
+        val previousImportedAtMillis: Long,
+        val previousExportTimestampMillis: Long,
+        val newExportTimestampMillis: Long,
+        val previousVerifiedUpgrades: Map<Int, Int>,
+        val previousHistorySize: Int,
+        val reason: String,
     )
 
     companion object {
@@ -159,6 +181,18 @@ class VillageProfileRepository internal constructor(
     sealed interface ImportResult {
         data class Success(val profile: VillageProfile) : ImportResult
         data class Failure(val errors: List<String>) : ImportResult
+        /**
+         * The incoming snapshot would replace a profile that already has
+         * confirmed progress (or is older than the stored export). Nothing has
+         * been written: the caller must confirm the baseline transition.
+         */
+        data class NeedsBaselineConfirmation(
+            val tag: String,
+            val previousExportTimestampMillis: Long,
+            val newExportTimestampMillis: Long,
+            val verifiedUpgrades: Map<Int, Int>,
+            val detail: String,
+        ) : ImportResult
     }
 
     sealed interface SelectionResult {
@@ -211,6 +245,7 @@ class VillageProfileRepository internal constructor(
         json: String,
         nowMillis: Long = System.currentTimeMillis(),
         validationNowMillis: Long = System.currentTimeMillis(),
+        confirmBaselineTransition: Boolean = false,
     ): ImportResult =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -227,6 +262,36 @@ class VillageProfileRepository internal constructor(
                         val tag = parsed.village.normalized.tag
                         val existing = file.profiles.orEmpty().firstOrNull { it.tag == tag }
                         val existingHistory = existing?.history.orEmpty()
+                        val previousVerified = existing?.progress?.verifiedUpgrades.orEmpty()
+                        val previousVerifiedTotal = previousVerified.values.sum()
+                        val existingExport = existing?.village?.exportTimestampMillis ?: 0L
+                        val arrivingExport = parsed.village.normalized.exportTimestampMillis
+                        val olderSnapshot = existingExport > 0L && arrivingExport > 0L &&
+                            arrivingExport < existingExport
+                        val needsBaselineAudit = existing != null &&
+                            (previousVerifiedTotal > 0 || olderSnapshot)
+                        if (needsBaselineAudit && !confirmBaselineTransition) {
+                            val details = buildList {
+                                if (previousVerifiedTotal > 0) {
+                                    add("$previousVerifiedTotal confirmed upgrade(s) would be reset")
+                                }
+                                if (olderSnapshot) {
+                                    add(
+                                        "the new export is older than the stored one " +
+                                            "($arrivingExport < $existingExport)"
+                                    )
+                                }
+                            }
+                            return@withLock ImportResult.NeedsBaselineConfirmation(
+                                tag = tag,
+                                previousExportTimestampMillis = existingExport,
+                                newExportTimestampMillis = arrivingExport,
+                                verifiedUpgrades = previousVerified,
+                                detail = "Re-importing $tag would replace its source snapshot: " +
+                                    details.joinToString("; ") +
+                                    ". Confirm to record an auditable baseline transition.",
+                            )
+                        }
                         val historyValidation = WallInventoryMath.validateProgress(
                             WallProgress(),
                             existingHistory,
@@ -252,6 +317,25 @@ class VillageProfileRepository internal constructor(
                             priorityOrder = existing?.priorityOrder ?: emptyList(),
                             history = existingHistory,
                             progress = WallProgress(uncertain = !historyValidation.valid),
+                            baseline = if (needsBaselineAudit && existing != null) {
+                                BaselineTransition(
+                                    atMillis = nowMillis,
+                                    previousImportedAtMillis = existing.importedAtMillis,
+                                    previousExportTimestampMillis = existingExport,
+                                    newExportTimestampMillis = arrivingExport,
+                                    previousVerifiedUpgrades = previousVerified,
+                                    previousHistorySize = existingHistory.size,
+                                    reason = buildString {
+                                        if (previousVerifiedTotal > 0) {
+                                            append("$previousVerifiedTotal confirmed upgrade(s) reset by a deliberate re-import")
+                                        }
+                                        if (olderSnapshot) {
+                                            if (isNotEmpty()) append("; ")
+                                            append("older export $arrivingExport replaced $existingExport")
+                                        }
+                                    },
+                                )
+                            } else existing?.baseline,
                         )
                         val profiles = listOf(stored) + file.profiles.orEmpty().filter { it.tag != tag }
                         if (!writeLocked(file.copy(profiles = profiles))) {
@@ -362,6 +446,24 @@ class VillageProfileRepository internal constructor(
                         priorityOrder = existing.priorityOrder,
                         history = existing.history,
                         progress = WallProgress(uncertain = !historyValidation.valid),
+                        // Replacing the source by an explicit edit is deliberate,
+                        // but it still resets confirmed progress: keep an
+                        // auditable record of what was reset.
+                        baseline = if (
+                            (existing.progress?.totalVerifiedUpgrades ?: 0) > 0 ||
+                            parsed.village.normalized.exportTimestampMillis <
+                            (existing.village?.exportTimestampMillis ?: 0L)
+                        ) {
+                            BaselineTransition(
+                                atMillis = System.currentTimeMillis(),
+                                previousImportedAtMillis = existing.importedAtMillis,
+                                previousExportTimestampMillis = existing.village?.exportTimestampMillis ?: 0L,
+                                newExportTimestampMillis = parsed.village.normalized.exportTimestampMillis,
+                                previousVerifiedUpgrades = existing.progress?.verifiedUpgrades.orEmpty(),
+                                previousHistorySize = existing.history.orEmpty().size,
+                                reason = "source JSON replaced by an explicit edit",
+                            )
+                        } else existing.baseline,
                     )
                     val profiles = file.profiles.orEmpty().map {
                         if (it.tag == normalized) updated else it
@@ -427,8 +529,22 @@ class VillageProfileRepository internal constructor(
     suspend fun recordUpgrade(
         tag: String,
         record: WallUpgradeRecord,
+    ): Boolean = recordEvent(tag, record, automatedOnly = true)
+
+    /**
+     * Persists one upgrade event. Automated callers may not write a MANUAL
+     * event: manual progress is only writable through
+     * [confirmManualReconciliation], which requires a reviewable proposal.
+     */
+    private suspend fun recordEvent(
+        tag: String,
+        record: WallUpgradeRecord,
+        automatedOnly: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (automatedOnly && record.source == UpgradeSource.MANUAL) {
+                return@withLock false
+            }
             val normalized = PlayerTags.normalize(tag) ?: return@withLock false
             val eventId = record.eventId?.trim()
             if (eventId.isNullOrEmpty()) {
@@ -462,7 +578,12 @@ class VillageProfileRepository internal constructor(
             val advancesProgress = normalizedRecord.executed && normalizedRecord.isVerified
             if (
                 advancesProgress &&
-                !WallInventoryMath.canApplyVerifiedUpgrade(village, currentProgress, normalizedRecord.fromLevel)
+                !WallInventoryMath.canApplyVerifiedUpgrade(
+                    village,
+                    currentProgress,
+                    normalizedRecord.fromLevel,
+                    normalizedRecord.count,
+                )
             ) {
                 return@withLock false
             }
@@ -471,7 +592,11 @@ class VillageProfileRepository internal constructor(
             val progress = if (advancesProgress) {
                 currentProgress.copy(
                     verifiedUpgrades = currentProgress.verifiedUpgrades
-                        .plus(normalizedRecord.fromLevel to (currentProgress.verifiedUpgrades[normalizedRecord.fromLevel] ?: 0) + 1),
+                        .plus(
+                            normalizedRecord.fromLevel to
+                                (currentProgress.verifiedUpgrades[normalizedRecord.fromLevel] ?: 0) +
+                                normalizedRecord.count
+                        ),
                     lastVerifiedAtMillis = normalizedRecord.atMillis,
                 )
             } else {
@@ -492,6 +617,83 @@ class VillageProfileRepository internal constructor(
             )
             if (saved) reloadStateLocked()
             saved
+        }
+    }
+
+    /**
+     * The current reviewable manual-upgrade proposal for [tag], if the latest
+     * complete scan's difference is a single clean L→L+1 transfer.
+     *
+     * Nothing is mutated here: the proposal must be confirmed explicitly. An
+     * ambiguous difference returns [ManualReconciliation.Result.Ambiguous] and
+     * leaves the ledger untouched.
+     */
+    fun manualReconciliationProposal(tag: String?): ManualReconciliation.Result {
+        val state = _state.value
+        val normalized = PlayerTags.normalize(tag ?: state.activeTag ?: return
+            ManualReconciliation.Result.None("no active profile selected"))
+            ?: return ManualReconciliation.Result.None("invalid profile tag")
+        if (normalized != state.activeTag) {
+            return ManualReconciliation.Result.None("$normalized is not the active profile")
+        }
+        return ManualReconciliation.propose(state.runtime.reconciliation)
+    }
+
+    /**
+     * Stores a user-confirmed manual reconciliation as a separate MANUAL event.
+     *
+     * The event advances the expected inventory by [ManualUpgradeProposal.count]
+     * pieces at [ManualUpgradeProposal.fromLevel], is written atomically with its
+     * event id, and is idempotent: confirming the same proposal twice is a
+     * no-op. It is refused when the proposal belongs to another profile or when
+     * the ledger cannot accept the pieces.
+     */
+    suspend fun confirmManualReconciliation(
+        tag: String,
+        proposal: ManualUpgradeProposal,
+        atMillis: Long = System.currentTimeMillis(),
+        eventId: String = proposal.eventId,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val normalized = PlayerTags.normalize(tag) ?: return@withContext false
+        val proposalTag = PlayerTags.normalize(proposal.villageTag) ?: return@withContext false
+        if (normalized != proposalTag) return@withContext false
+        if (proposal.count < 1) return@withContext false
+        val record = WallUpgradeRecord(
+            fromLevel = proposal.fromLevel,
+            cost = 0L,
+            currency = "unknown",
+            atMillis = atMillis,
+            verification = "verified: user-confirmed manual reconciliation " +
+                "(${proposal.count} piece(s) from level ${proposal.fromLevel} to ${proposal.targetLevel})",
+            executed = true,
+            eventId = eventId,
+            source = UpgradeSource.MANUAL,
+            count = proposal.count,
+        )
+        recordEvent(normalized, record, automatedOnly = false)
+    }
+
+    /** Generated current-inventory snapshot JSON; the imported source is untouched. */
+    suspend fun currentInventorySnapshot(
+        tag: String,
+        atMillis: Long = System.currentTimeMillis(),
+    ): String? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val normalized = PlayerTags.normalize(tag) ?: return@withLock null
+            val file = readLocked()
+            val stored = file.profiles.orEmpty().firstOrNull { it.tag == normalized }
+                ?: return@withLock null
+            val village = stored.village ?: return@withLock null
+            val snapshot = VillageInventorySnapshot.build(
+                tag = stored.tag,
+                originalJson = stored.originalJson,
+                importedAtMillis = stored.importedAtMillis,
+                village = village,
+                progress = stored.progress ?: WallProgress(),
+                history = stored.history.orEmpty(),
+                generatedAtMillis = atMillis,
+            )
+            VillageInventorySnapshot.toJson(snapshot)
         }
     }
 

@@ -165,8 +165,16 @@ object WallInventoryMath {
                 notes += "persisted upgrade history item ${index + 1} has a negative cost"
             }
             val currency: String? = record.currency
-            if (currency != "gold" && currency != "elixir") {
+            if (record.source == UpgradeSource.AUTOMATED && currency != "gold" && currency != "elixir") {
                 notes += "persisted upgrade history item ${index + 1} has unsupported currency '$currency'"
+            }
+            if (record.source == UpgradeSource.MANUAL &&
+                currency != "gold" && currency != "elixir" && currency != "unknown"
+            ) {
+                notes += "persisted manual history item ${index + 1} has unsupported currency '$currency'"
+            }
+            if (record.count < 1) {
+                notes += "persisted upgrade history item ${index + 1} has invalid piece count ${record.count}"
             }
             if (record.atMillis < 0L) {
                 notes += "persisted upgrade history item ${index + 1} has a negative timestamp"
@@ -249,11 +257,50 @@ object WallInventoryMath {
         village: NormalizedVillage,
         progress: WallProgress,
         fromLevel: Int,
+        count: Int = 1,
     ): Boolean {
         if (fromLevel < 1) return false
+        if (count < 1) return false
         val expected = expectedAfterVerified(village, progress)
         if (!expected.historyConsistent) return false
-        return (expected.counts[fromLevel] ?: 0) > 0
+        return (expected.counts[fromLevel] ?: 0) >= count
+    }
+
+    /** Pieces still below the maximum wall level for the village's town hall. */
+    data class Remaining(
+        /** Maximum wall level allowed by the imported town hall, or null if unknown. */
+        val maxWallLevel: Int?,
+        /** Expected pieces per level after verified upgrades. */
+        val counts: Map<Int, Int>,
+        /** Expected pieces in total, at every level. */
+        val total: Int,
+        /** Pieces not yet at [maxWallLevel]; the planner's "remaining" number. */
+        val remaining: Int,
+        /** Pieces already at the maximum level. */
+        val atMaxLevel: Int,
+    )
+
+    /**
+     * Recomputes the "remaining" figure after verified upgrades: every expected
+     * piece below the town hall's maximum wall level. This is the number the
+     * dashboard shows (imported total minus pieces already at max), derived only
+     * from the immutable source snapshot plus the progress ledger.
+     */
+    fun remainingBelowMax(
+        village: NormalizedVillage,
+        progress: WallProgress,
+        maxWallLevel: Int? = village.townHallLevel?.let { maxWallLevelForTownHall(it) },
+    ): Remaining {
+        val expected = expectedAfterVerified(village, progress)
+        val total = expected.counts.values.sum()
+        val atMax = maxWallLevel?.let { expected.counts[it] ?: 0 } ?: 0
+        return Remaining(
+            maxWallLevel = maxWallLevel,
+            counts = expected.counts,
+            total = total,
+            remaining = (total - atMax).coerceAtLeast(0),
+            atMaxLevel = atMax,
+        )
     }
 
     /**

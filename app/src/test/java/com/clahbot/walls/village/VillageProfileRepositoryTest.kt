@@ -92,7 +92,11 @@ class VillageProfileRepositoryTest {
 
         // A fresh export of the same account (walls now 297×13 + 2×14).
         val fresh = th13.replace("\"lvl\":13,\"cnt\":298", "\"lvl\":13,\"cnt\":297")
-        val result = repo.import(fresh, nowMillis = 2000L)
+        // Confirmed progress exists, so replacing the snapshot needs an
+        // explicit baseline confirmation before anything is written.
+        val pending = repo.import(fresh, nowMillis = 2000L)
+        assertTrue(pending is VillageProfileRepository.ImportResult.NeedsBaselineConfirmation)
+        val result = repo.import(fresh, nowMillis = 2000L, confirmBaselineTransition = true)
         assertTrue(result is VillageProfileRepository.ImportResult.Success)
         val profile = (result as VillageProfileRepository.ImportResult.Success).profile
 

@@ -62,6 +62,14 @@ data class WallQueuePlan(
     val head: WallQueueItem?,
     /** Live levels the imported inventory does not contain; never queued. */
     val unexpectedLevels: List<Int>,
+    /** Maximum wall level allowed by the imported town hall, when known. */
+    val maxWallLevel: Int? = null,
+    /**
+     * Pieces still below [maxWallLevel]. Zero at max pieces, and equal to the
+     * whole expected inventory when the town hall is unknown (nothing is known
+     * to be finished).
+     */
+    val remainingBelowMax: Int = 0,
     val notes: List<String>,
 ) {
     val eligible: List<WallQueueItem> get() = items.filter { it.eligible }
@@ -102,6 +110,7 @@ object WallPriorityQueue {
     ): WallQueuePlan {
         val notes = mutableListOf<String>()
         val expected = WallInventoryMath.expectedAfterVerified(village, progress)
+        val remaining = WallInventoryMath.remainingBelowMax(village, progress)
         notes += expected.notes
 
         if (village.walls.isEmpty()) {
@@ -229,6 +238,8 @@ object WallPriorityQueue {
             items = queue,
             head = orderedEligible.firstOrNull(),
             unexpectedLevels = unexpected,
+            maxWallLevel = remaining.maxWallLevel,
+            remainingBelowMax = remaining.remaining,
             notes = notes.toList(),
         )
 

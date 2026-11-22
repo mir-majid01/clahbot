@@ -3,6 +3,19 @@ package com.clahbot.walls.village
 import com.google.gson.annotations.SerializedName
 
 /**
+ * Where one upgrade event came from.
+ *
+ * Automated events are produced by the verified in-game upgrade flow. Manual
+ * events are created only when a user confirms a reconciliation proposal after
+ * a complete scan; the two are kept separate in the ledger so a manual entry is
+ * never mistaken for a machine-verified upgrade.
+ */
+enum class UpgradeSource {
+    AUTOMATED,
+    MANUAL,
+}
+
+/**
  * One recorded wall-upgrade outcome for a profile's history.
  *
  * [fromLevel] is the level of the piece that was upgraded (target level is
@@ -38,17 +51,34 @@ data class WallUpgradeRecord(
      */
     @SerializedName("eventId")
     val eventId: String? = null,
+    /** Automated verified upgrade, or a user-confirmed manual reconciliation. */
+    val source: UpgradeSource = UpgradeSource.AUTOMATED,
+    /**
+     * Number of pieces this one event moved from [fromLevel] to `fromLevel + 1`.
+     * Always 1 for an automated upgrade; a manual reconciliation may confirm
+     * several identical upgrades observed between two scans.
+     */
+    val count: Int = 1,
 ) {
     init {
         require(verification.isNotBlank()) { "verification verdict must not be blank" }
-        require(currency == "gold" || currency == "elixir") { "unsupported wall currency: $currency" }
+        require(count >= 1) { "upgrade event count must be at least 1" }
+        if (source == UpgradeSource.AUTOMATED) {
+            require(currency == "gold" || currency == "elixir") { "unsupported wall currency: $currency" }
+        } else {
+            // A manual reconciliation proves that a piece moved; it does not
+            // prove which resource paid for it, so the currency may be unknown.
+            require(currency == "gold" || currency == "elixir" || currency == "unknown") {
+                "unsupported manual wall currency: $currency"
+            }
+        }
     }
 
     val isVerified: Boolean get() = verification.startsWith(VERIFIED_PREFIX)
 
     /** Stable legacy identity for records persisted before event ids existed. */
     val legacyIdentity: String
-        get() = listOf(fromLevel, cost, currency, atMillis, verification, executed)
+        get() = listOf(fromLevel, cost, currency, atMillis, verification, executed, source.name, count)
             .joinToString(separator = "|")
 
     companion object {

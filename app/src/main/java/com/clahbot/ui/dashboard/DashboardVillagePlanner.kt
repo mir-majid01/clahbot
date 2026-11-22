@@ -55,6 +55,7 @@ import com.clahbot.ui.design.AcTextAction
 import com.clahbot.ui.design.AcTone
 import com.clahbot.ui.design.Ds
 import com.clahbot.walls.village.LevelStatus
+import com.clahbot.walls.village.ManualReconciliation
 import com.clahbot.walls.village.PlayerTagOcrReader
 import com.clahbot.walls.village.PlayerTagRead
 import com.clahbot.walls.village.ProfileVerification
@@ -112,15 +113,17 @@ fun AcVillagePlannerSection(
     var exportBusy by remember { mutableStateOf(false) }
     var exportPendingJson by remember { mutableStateOf<String?>(null) }
     var exportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var baselineConfirmJson by remember { mutableStateOf<String?>(null) }
+    var baselineConfirmDetail by remember { mutableStateOf("") }
     val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
-    suspend fun importJson(json: String) {
+    suspend fun importJson(json: String, confirmBaselineTransition: Boolean = false) {
         importBusy = true
         notice = null
         try {
             val knownProfiles = repository.state.value.profiles.associateBy { it.tag }
             val activeBeforeImport = repository.state.value.activeTag
-            when (val result = repository.import(json)) {
+            when (val result = repository.import(json, confirmBaselineTransition = confirmBaselineTransition)) {
                 is VillageProfileRepository.ImportResult.Success -> {
                     val warning = result.profile.warnings.firstOrNull()
                     val replaced = knownProfiles[result.profile.tag] != null
@@ -147,6 +150,14 @@ fun AcVillagePlannerSection(
                 is VillageProfileRepository.ImportResult.Failure -> {
                     notice = result.errors.joinToString("\n")
                     noticeIsError = true
+                }
+                is VillageProfileRepository.ImportResult.NeedsBaselineConfirmation -> {
+                    // Nothing was written: the user must confirm that confirmed
+                    // progress may be reset by this snapshot.
+                    baselineConfirmJson = json
+                    baselineConfirmDetail = result.detail
+                    notice = result.detail
+                    noticeIsError = false
                 }
             }
         } finally {
@@ -1055,6 +1066,44 @@ fun AcVillagePlannerSection(
                                     modifier = Modifier.padding(top = 1.dp),
                                 )
                             }
+                            // A clean L→L+1 difference may be an unrecorded manual
+                            // upgrade. It is only a proposal: nothing is written
+                            // until the user confirms it, and the stored event is
+                            // marked MANUAL.
+                            when (val proposal = remember(live) { ManualReconciliation.propose(live) }) {
+                                is ManualReconciliation.Result.Proposal -> {
+                                    Text(
+                                        "Possible manual upgrade: ${proposal.proposal.summary}",
+                                        fontSize = 9.5.sp,
+                                        color = Color(Ds.TEXT),
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                    AcTextAction(
+                                        "Confirm ${proposal.proposal.count} manual upgrade(s) " +
+                                            "L${proposal.proposal.fromLevel}→${proposal.proposal.targetLevel}",
+                                    ) {
+                                        plannerScope.launch {
+                                            val saved = repository.confirmManualReconciliation(
+                                                profile.tag,
+                                                proposal.proposal,
+                                            )
+                                            notice = if (saved) {
+                                                "Manual upgrade recorded as a separate MANUAL event."
+                                            } else {
+                                                "The manual event was refused (already recorded or no longer valid)."
+                                            }
+                                            noticeIsError = !saved
+                                        }
+                                    }
+                                }
+                                is ManualReconciliation.Result.Ambiguous -> Text(
+                                    "Manual reconciliation is ambiguous: ${proposal.reason}",
+                                    fontSize = 9.5.sp,
+                                    color = Color(Ds.WARN),
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                is ManualReconciliation.Result.None -> Unit
+                            }
                         }
                         if (profile.history.isNotEmpty()) {
                             AcTextAction(
@@ -1103,6 +1152,46 @@ fun AcVillagePlannerSection(
                 }
             }
         }
+    }
+
+    baselineConfirmJson?.let { pendingJson ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!importBusy) {
+                    baselineConfirmJson = null
+                    baselineConfirmDetail = ""
+                }
+            },
+            title = { Text("Replace the source snapshot?") },
+            text = {
+                Text(
+                    baselineConfirmDetail +
+                        "\n\nThe imported JSON is replaced, confirmed progress is reset, and an " +
+                        "auditable baseline transition is recorded. Upgrade history is kept."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !importBusy,
+                    onClick = {
+                        baselineConfirmJson = null
+                        baselineConfirmDetail = ""
+                        plannerScope.launch { importJson(pendingJson, confirmBaselineTransition = true) }
+                    },
+                ) { Text("Replace snapshot") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !importBusy,
+                    onClick = {
+                        baselineConfirmJson = null
+                        baselineConfirmDetail = ""
+                        notice = "Import cancelled; the stored snapshot and progress were left unchanged."
+                        noticeIsError = false
+                    },
+                ) { Text("Cancel") }
+            },
+        )
     }
 }
 
