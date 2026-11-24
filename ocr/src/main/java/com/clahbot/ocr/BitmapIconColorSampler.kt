@@ -11,9 +11,10 @@ import android.graphics.Color
  *
  * The icon is sampled on BOTH sides of the number, because the wall panel can
  * render the cost icon before the amount instead of after it. When the two
- * sides disagree (a neighbouring column's icon inside one of the windows), the
- * answer is `null` — an ambiguous resource is unknown, and an unknown resource
- * is never treated as gold, elixir, affordable or free.
+ * sides name different resources, the stronger blob must be at least twice the
+ * weaker one to win; comparable evidence on both sides answers `null`. An
+ * ambiguous resource is unknown, and an unknown resource is never treated as
+ * gold, elixir, affordable or free.
  */
 class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
 
@@ -38,27 +39,34 @@ class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
 
     /**
      * Two windows that name different resources prove nothing about THIS
-     * number's icon: the wider sample can reach a neighbouring column. Refuse
-     * instead of voting, so a purple cost cannot be reported as gold because a
-     * coin happened to sit nearby.
+     * number's icon: the wider sample can reach a neighbouring column. A clear
+     * winner (twice the pixel evidence) is still that resource — an icon is a
+     * large saturated blob, while stray text strokes are a few thin lines. When
+     * the two sides are comparably strong the answer is `null`: refuse instead
+     * of voting, so a purple cost cannot be reported as gold because a coin
+     * happened to sit nearby.
      */
-    private fun combine(left: ResourceKind?, right: ResourceKind?): ResourceKind? = when {
-        left == null -> right
-        right == null -> left
-        left == right -> left
+    private fun combine(left: WindowDecision, right: WindowDecision): ResourceKind? = when {
+        left.kind == null -> right.kind
+        right.kind == null -> left.kind
+        left.kind == right.kind -> left.kind
+        left.score >= right.score * DOMINANCE_FACTOR -> left.kind
+        right.score >= left.score * DOMINANCE_FACTOR -> right.kind
         else -> null
     }
+
+    private data class WindowDecision(val kind: ResourceKind?, val score: Int)
 
     private fun classifyWindow(
         left: Int,
         width: Int,
         centerY: Int,
         sampleHeight: Int,
-    ): ResourceKind? {
+    ): WindowDecision {
         val top = (centerY - sampleHeight / 2).coerceAtLeast(0)
         val right = (left + width).coerceAtMost(bitmap.width)
         val bottom = (top + sampleHeight).coerceAtMost(bitmap.height)
-        if (right - left < 3 || bottom - top < 3) return null
+        if (right - left < 3 || bottom - top < 3) return WindowDecision(null, 0)
 
         var gold = 0
         var elixir = 0
@@ -88,17 +96,23 @@ class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
         }
 
         val best = maxOf(gold, elixir, dark)
-        if (best < 12) return null
+        if (best < 12) return WindowDecision(null, 0)
         val second = when (best) {
             gold -> maxOf(elixir, dark)
             elixir -> maxOf(gold, dark)
             else -> maxOf(gold, elixir)
         }
-        if (best < second + 3) return null
-        return when (best) {
+        if (best < second + 3) return WindowDecision(null, 0)
+        val kind = when (best) {
             gold -> ResourceKind.GOLD
             elixir -> ResourceKind.ELIXIR
             else -> ResourceKind.DARK
         }
+        return WindowDecision(kind, best - second)
+    }
+
+    private companion object {
+        /** One side must show at least this much more evidence to win. */
+        const val DOMINANCE_FACTOR = 2
     }
 }

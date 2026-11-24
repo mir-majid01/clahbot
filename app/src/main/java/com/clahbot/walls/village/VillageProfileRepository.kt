@@ -873,11 +873,83 @@ class VillageProfileRepository internal constructor(
                     reconciliation = null,
                     plan = null,
                     authorization = null,
+                    reacquisition = null,
                     lastRefusal = null,
                     updatedAtMillis = System.currentTimeMillis(),
                 )
             )
             recomputeRuntimeLocked(System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * Publishes one dry-run target re-acquisition for the CURRENT live session
+     * and scan.
+     *
+     * The result is bound to the accepted evidence: a re-acquisition computed
+     * from a superseded session, a different scan, or another profile is
+     * refused. It never authorizes a tap and never changes any persisted
+     * profile; it only feeds diagnostics.
+     *
+     * @return true when stored, false when the evidence does not match.
+     */
+    suspend fun publishReacquisition(
+        session: VillageLiveScanSession,
+        result: ReacquisitionResult,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _state.value
+            val evidence = current.runtime.scanEvidence ?: return@withLock false
+            if (current.runtime.liveScanSession?.id != session.id) return@withLock false
+            if (evidence.session.id != session.id) return@withLock false
+            val activeTag = current.activeTag ?: return@withLock false
+            if (PlayerTags.normalize(evidence.report.profileTag) != activeTag) return@withLock false
+
+            val head = current.runtime.plan?.head
+            val diagnostic = when (result) {
+                is ReacquisitionResult.Acquired -> ReacquisitionDiagnostic(
+                    sessionId = session.id,
+                    scanId = evidence.report.scanId,
+                    profileTag = activeTag,
+                    atMillis = nowMillis,
+                    acquired = true,
+                    ready = result.ready,
+                    level = result.candidate.level,
+                    rowId = result.candidate.id,
+                    rowCount = result.candidate.count,
+                    price = result.candidate.price.takeIf { it > 0L },
+                    currency = result.candidate.currency.takeIf {
+                        it == "gold" || it == "elixir"
+                    },
+                    detail = result.detail,
+                    blockers = result.blockers,
+                    tapped = false,
+                )
+                is ReacquisitionResult.Aborted -> ReacquisitionDiagnostic(
+                    sessionId = session.id,
+                    scanId = evidence.report.scanId,
+                    profileTag = activeTag,
+                    atMillis = nowMillis,
+                    acquired = false,
+                    ready = false,
+                    level = head?.level,
+                    rowId = head?.sourceCandidateId,
+                    rowCount = head?.sourceCount,
+                    price = head?.price,
+                    currency = head?.currency,
+                    detail = "target not re-acquired: ${result.reason}",
+                    refusal = result.reason,
+                    tapped = false,
+                )
+            }
+            _state.value = current.copy(
+                runtime = current.runtime.copy(
+                    reacquisition = diagnostic,
+                    updatedAtMillis = nowMillis,
+                )
+            )
+            true
         }
     }
 

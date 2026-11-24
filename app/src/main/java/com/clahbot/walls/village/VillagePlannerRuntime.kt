@@ -29,6 +29,35 @@ data class VillageLiveScanEvidence internal constructor(
 )
 
 /**
+ * Result of the dry-run target re-acquisition for the current live scan.
+ *
+ * This is session evidence, not authorization: it records whether the planned
+ * row was found again on a FRESH frame and which post-identity checks blocked
+ * it. It is shown in diagnostics and never enables a tap.
+ */
+data class ReacquisitionDiagnostic(
+    val sessionId: String,
+    val scanId: Long,
+    val profileTag: String,
+    val atMillis: Long,
+    /** True when the planned row was found exactly once with unchanged identity. */
+    val acquired: Boolean,
+    /** True only when the row identity and every affordability/builder check passed. */
+    val ready: Boolean,
+    val level: Int?,
+    val rowId: String?,
+    val rowCount: Int?,
+    val price: Long?,
+    val currency: String?,
+    val detail: String,
+    /** Exact refusal reason when [acquired] is false. */
+    val refusal: String? = null,
+    val blockers: List<String> = emptyList(),
+    /** False in every current build; no re-acquisition path taps. */
+    val tapped: Boolean = false,
+)
+
+/**
  * Session-only planner state derived from the active village profile and the
  * latest read-only scan. It is deliberately not persisted with the profile:
  * imported JSON is a snapshot, while scan and authorization evidence belongs
@@ -41,6 +70,8 @@ data class VillagePlannerRuntime(
     val reconciliation: VillageReconciliation? = null,
     val plan: WallQueuePlan? = null,
     val authorization: AuthorizationDecision? = null,
+    /** Dry-run fresh-frame re-acquisition of the plan's head row, when run. */
+    val reacquisition: ReacquisitionDiagnostic? = null,
     val lastRefusal: String? = null,
     val updatedAtMillis: Long = 0L,
 ) {
@@ -108,6 +139,7 @@ object VillagePlannerPresenter {
         } ?: "no live scan"
 
         val head = runtime.plan?.head
+        val reacquisition = runtime.reacquisition
         val progressUncertain = state.profiles
             .firstOrNull { it.tag == state.activeTag }
             ?.progress
@@ -117,8 +149,16 @@ object VillagePlannerPresenter {
                 "blocked · profile progress is uncertain"
             runtime.reconciliation?.uncertain == true ->
                 "blocked · live inventory is stale or inconsistent"
+            head != null && reacquisition == null ->
+                "L${head.level} → ${head.targetLevel} · awaiting dry-run re-acquisition"
+            head != null && reacquisition?.acquired == true && reacquisition?.ready == true ->
+                "L${head.level} → ${head.targetLevel} · row re-acquired (dry run)"
+            head != null && reacquisition?.acquired == true ->
+                "L${head.level} → ${head.targetLevel} · not ready: " +
+                    (reacquisition?.blockers?.firstOrNull() ?: "blocked")
             head != null ->
-                "L${head.level} → ${head.targetLevel} · ${head.remaining} piece(s) left"
+                "L${head.level} → ${head.targetLevel} · re-acquisition refused: " +
+                    (reacquisition?.refusal ?: "unknown")
             else -> "no eligible live target"
         }
 

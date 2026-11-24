@@ -108,7 +108,11 @@ import com.clahbot.walls.AutoWallsSession
 import com.clahbot.walls.AutoWallsState
 import com.clahbot.walls.BuilderDetection
 import com.clahbot.walls.village.ProfileVerification
+import com.clahbot.walls.village.ReacquisitionFrame
+import com.clahbot.walls.village.ReacquisitionResult
+import com.clahbot.walls.village.VillageLiveScanSession
 import com.clahbot.walls.village.VillageProfileRepository
+import com.clahbot.walls.village.WallTargetReacquisition
 import com.clahbot.walls.WallCurrency
 import com.clahbot.input.BuiltGesture
 import com.clahbot.input.GetEventDiscovery
@@ -1397,8 +1401,12 @@ class FloatingMenuService : Service() {
         if (!report.captured) {
             return head + "\n" + (report.reason ?: "screen not captured") + "\n" + balances
         }
+        // The pick names its exact source row: a priority level is not one
+        // physical wall, and two rows at the same price/currency are otherwise
+        // indistinguishable in the panel.
         val picked = report.selected?.let {
-            "planner pick L${it.level} ${it.currency} ${AutoWallsScan.priceLabel(it.price)}"
+            "planner pick L${it.level} x${it.count ?: "?"} ${it.currency} " +
+                "${AutoWallsScan.priceLabel(it.price)} · row ${it.id}"
         } ?: "nothing eligible"
         // Affordability is a separate verdict from detection and planner
         // selection: a selected row the known balance cannot cover is called
@@ -1416,12 +1424,25 @@ class FloatingMenuService : Service() {
             report.bottomReached -> "bottom reached"
             else -> "partial scan"
         }
+        // Dry-run re-acquisition of the planned row on a fresh frame. A row is
+        // never presented as ready until this succeeded with no blockers.
+        val reacquisition = villageProfileRepository.state.value.runtime.reacquisition
+        val reacquisitionLine = when {
+            reacquisition == null -> "Reacquire: not run"
+            reacquisition.acquired && reacquisition.ready ->
+                "Reacquire: row ${reacquisition.rowId} READY (dry run, no tap)"
+            reacquisition.acquired ->
+                "Reacquire: row ${reacquisition.rowId} NOT ready — " +
+                    reacquisition.blockers.joinToString("; ")
+            else -> "Reacquire: refused — ${reacquisition.refusal ?: "unknown"}"
+        }
         val body = "$listState · ${report.candidates.size} row(s) " +
             "(${report.identifiedRows} identified · ${report.partialRows} partial · " +
             "${report.uncertainRows} uncertain)" + scanCoverageText(report) +
             " · ${report.eligible.size} eligible · $picked · $pay"
         return head + "\n" + body +
             "\n" + balances +
+            "\n" + reacquisitionLine +
             (report.selectedAffordability
                 .takeIf { it.isNotBlank() && report.selected != null }
                 ?.let { "\n$it" } ?: "") +
@@ -1551,7 +1572,8 @@ class FloatingMenuService : Service() {
                 when (val published = planner.publishScan(session, result)) {
                     is VillageProfileRepository.ScanPublishResult.Rejected ->
                         AppEventLog.log("auto-walls: planner evidence rejected: ${published.reason}")
-                    is VillageProfileRepository.ScanPublishResult.Accepted -> Unit
+                    is VillageProfileRepository.ScanPublishResult.Accepted ->
+                        runDryRunReacquisition(planner, session, result)
                 }
             }
             refreshAutoWalls()
@@ -1566,10 +1588,106 @@ class FloatingMenuService : Service() {
                     false -> "not affordable"
                     null -> "affordability unknown"
                 }
-                "Scan done - planner pick L${row.level} ${row.currency} ($pay)"
+                val reacq = planner.state.value.runtime.reacquisition
+                val reacqText = when {
+                    reacq == null -> "not reacquired"
+                    reacq.acquired && reacq.ready -> "row reacquired, ready"
+                    reacq.acquired -> "row reacquired, NOT ready: ${reacq.blockers.firstOrNull() ?: "blocked"}"
+                    else -> "row not reacquired: ${reacq.refusal ?: "unknown"}"
+                }
+                "Scan done - pick L${row.level} x${row.count ?: "?"} ${row.currency} " +
+                    "${AutoWallsScan.priceLabel(row.price)} ($pay) - $reacqText"
             } ?: (result.reason ?: "Scan done")
             toast(summary)
         }
+    }
+
+    /**
+     * Dry-run target re-acquisition after a COMPLETE scan and priority selection.
+     *
+     * The safest place for this is immediately after the scan evidence was
+     * accepted, because the wall list is still open and nothing has interacted
+     * with it yet. It takes a FRESH screenshot (capture + OCR only), re-acquires
+     * the planned row by full identity and publishes the outcome for the
+     * diagnostic panel. It never taps, scrolls, opens a dialog or writes
+     * inventory: [AutoWallsDevice.observe] is read-only.
+     *
+     * On any failure the reason is published instead of a target, so the UI can
+     * never show a candidate as ready without a successful re-acquisition.
+     */
+    private suspend fun runDryRunReacquisition(
+        planner: VillageProfileRepository,
+        session: VillageLiveScanSession,
+        report: AutoWallsScanReport,
+    ) {
+        val plan = planner.state.value.runtime.plan
+        val head = plan?.head
+        if (plan == null || head == null) {
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(
+                    emptyList(),
+                    "no eligible priority target; nothing to re-acquire",
+                ),
+            )
+            return
+        }
+        if (!report.captured || !report.bottomReached) {
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(emptyList(), "the scan is incomplete; refusing to target a row"),
+            )
+            return
+        }
+        val authority = sharedGestureAuthority ?: GestureAuthority.shared()
+        val device = AutoWallsDevice(gameEngine, resultsReader, authority)
+        val fresh = try {
+            device.observe()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppEventLog.log("auto-walls-reacquire: fresh capture failed: ${e.message}")
+            null
+        }
+        if (fresh == null) {
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(emptyList(), "no fresh frame was captured; refusing a stale anchor"),
+            )
+            return
+        }
+        val counters = fresh.counters()
+        val config = autoWallsRepository.loadConfig()
+        val frame = ReacquisitionFrame(
+            rows = fresh.candidates(),
+            captured = true,
+            scanId = report.scanId,
+            villageTag = report.profileTag,
+            gold = counters.gold,
+            elixir = counters.elixir,
+            goldStale = counters.goldStale,
+            elixirStale = counters.elixirStale,
+            freeBuilders = report.builderFree,
+            // Builder availability is never inferred; the user must confirm it.
+            buildersConfirmed = false,
+            tappingEnabled = config.allowTapping,
+        )
+        val result = WallTargetReacquisition.reacquire(
+            plan = plan,
+            frame = frame,
+            reserves = autoWallsRepository.loadTrigger().config,
+            expectedProfileTag = planner.state.value.activeTag,
+        )
+        val stored = planner.publishReacquisition(session, result)
+        AppEventLog.log(
+            "auto-walls-reacquire: plan L${head.level} row=${head.sourceCandidateId} " +
+                "stored=$stored result=${result::class.simpleName} " +
+                when (result) {
+                    is ReacquisitionResult.Acquired ->
+                        "ready=${result.ready} blockers=${result.blockers.joinToString("|")}"
+                    is ReacquisitionResult.Aborted -> "refusal=${result.reason}"
+                }
+        )
     }
 
     /** Manual scan: read the wall list already on screen. */

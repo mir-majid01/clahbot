@@ -55,6 +55,7 @@ import com.clahbot.ui.design.AcTextAction
 import com.clahbot.ui.design.AcTone
 import com.clahbot.ui.design.Ds
 import com.clahbot.walls.village.LevelStatus
+import com.clahbot.walls.AutoWallsScan
 import com.clahbot.walls.village.ManualReconciliation
 import com.clahbot.walls.village.PlayerTagOcrReader
 import com.clahbot.walls.village.PlayerTagRead
@@ -1103,6 +1104,47 @@ fun AcVillagePlannerSection(
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                                 is ManualReconciliation.Result.None -> Unit
+                            }
+                        }
+                        // Dry-run re-acquisition of the planned row on a fresh
+                        // frame. A pick is only shown as ready when it passed
+                        // identity, affordability and builder evidence.
+                        state.runtime.reacquisition?.let { reacq ->
+                            AcDivider()
+                            AcSectionLabel("TARGET RE-ACQUISITION (DRY RUN)")
+                            AcKeyValueRow(
+                                "Row",
+                                "L${reacq.level ?: "?"} · x${reacq.rowCount ?: "?"} · " +
+                                    (reacq.price?.let { AutoWallsScan.priceLabel(it) } ?: "price unknown") +
+                                    " " + (reacq.currency ?: "currency unknown"),
+                            )
+                            AcKeyValueRow("Row identity", reacq.rowId ?: "not recorded")
+                            AcKeyValueRow(
+                                "Scan",
+                                timeFormat.format(
+                                    Date(state.runtime.scan?.at ?: reacq.atMillis)
+                                ),
+                            )
+                            AcKeyValueRow(
+                                "Re-checked",
+                                timeFormat.format(Date(reacq.atMillis)),
+                            )
+                            AcKeyValueRow(
+                                "Result",
+                                when {
+                                    reacq.acquired && reacq.ready -> "re-acquired · READY (dry run, no tap)"
+                                    reacq.acquired -> "re-acquired · NOT ready"
+                                    else -> "refused"
+                                },
+                                if (reacq.acquired && reacq.ready) AcTone.SUCCESS else AcTone.WARN,
+                            )
+                            reacq.refusal?.let { AcKeyValueRow("Refusal", it, AcTone.WARN) }
+                            reacq.blockers.forEach { blocker ->
+                                Text(
+                                    "• $blocker",
+                                    fontSize = 9.5.sp,
+                                    color = Color(Ds.WARN),
+                                )
                             }
                         }
                         if (profile.history.isNotEmpty()) {

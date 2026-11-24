@@ -99,6 +99,8 @@ class WallTargetReacquisitionTest {
         assertEquals(13, acquired.candidate.level)
         assertTrue(acquired.dryRun)
         assertFalse(acquired.tappingEnabled)
+        assertTrue(acquired.ready)
+        assertTrue(acquired.blockers.isEmpty())
         assertTrue(acquired.checks.all { it.passed })
     }
 
@@ -141,15 +143,20 @@ class WallTargetReacquisitionTest {
     fun `an unreadable balance is unknown, never affordable`() {
         val result = WallTargetReacquisition.reacquire(plan, frame(gold = null))
 
-        assertTrue(result is ReacquisitionResult.Aborted)
-        assertTrue((result as ReacquisitionResult.Aborted).reason.contains("unknown"))
+        // The row is still re-acquired (its identity is proven), but it must
+        // never be shown as ready for an upgrade.
+        assertTrue(result is ReacquisitionResult.Acquired)
+        val acquired = result as ReacquisitionResult.Acquired
+        assertFalse(acquired.ready)
+        assertTrue(acquired.blockers.any { it.contains("unknown") })
     }
 
     @Test
     fun `a stale balance is refused`() {
         val result = WallTargetReacquisition.reacquire(plan, frame(goldStale = true))
 
-        assertTrue(result is ReacquisitionResult.Aborted)
+        assertTrue(result is ReacquisitionResult.Acquired)
+        assertFalse((result as ReacquisitionResult.Acquired).ready)
     }
 
     @Test
@@ -166,8 +173,10 @@ class WallTargetReacquisitionTest {
     fun `an unconfirmed builder refuses the target`() {
         val result = WallTargetReacquisition.reacquire(plan, frame(buildersConfirmed = false))
 
-        assertTrue(result is ReacquisitionResult.Aborted)
-        assertTrue((result as ReacquisitionResult.Aborted).reason.contains("builder"))
+        assertTrue(result is ReacquisitionResult.Acquired)
+        val acquired = result as ReacquisitionResult.Acquired
+        assertFalse(acquired.ready)
+        assertTrue(acquired.blockers.any { it.contains("builder") })
     }
 
     @Test

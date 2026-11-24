@@ -43,6 +43,27 @@ class BitmapIconColorSamplerTest {
         return BitmapIconColorSampler(bitmap).classify(OcrBox(100, 60, 150, 80))
     }
 
+    /** Samples with an explicit number box, so sizes and positions vary. */
+    private fun sampleAt(numberBox: OcrBox, vararg rects: Pair<FloatArray, Int>): ResourceKind? {
+        val bitmap = Bitmap.createBitmap(420, 220, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(30, 30, 30))
+        for ((bounds, color) in rects) {
+            canvas.drawRect(bounds[0], bounds[1], bounds[2], bounds[3], Paint().apply { this.color = color })
+        }
+        return BitmapIconColorSampler(bitmap).classify(numberBox)
+    }
+
+    private val goldPixel = Color.rgb(255, 190, 40)
+    private val elixirPixel = Color.rgb(200, 40, 230)
+
+    /** A few thin strokes, as OCR-rendered text would be, not a solid icon. */
+    private fun textStrokes(x: Float, y: Float, color: Int): Array<Pair<FloatArray, Int>> = arrayOf(
+        (floatArrayOf(x, y, x + 2f, y + 18f)) to color,
+        (floatArrayOf(x + 6f, y, x + 8f, y + 18f)) to color,
+        (floatArrayOf(x + 12f, y, x + 14f, y + 18f)) to color,
+    )
+
     @Test
     fun `gold coin is gold`() {
         assertEquals(ResourceKind.GOLD, sampleWith(Color.rgb(255, 190, 40)))
@@ -100,6 +121,61 @@ class BitmapIconColorSamplerTest {
                 elixir to Color.rgb(200, 40, 230),
                 gold to Color.rgb(255, 190, 40),
             )
+        )
+    }
+
+    @Test
+    fun `a gold icon is gold on either side of the price at several sizes`() {
+        // Small price box (height 20): right and left icons.
+        val boxSmall = OcrBox(100, 60, 150, 80)
+        assertEquals(
+            ResourceKind.GOLD,
+            sampleAt(boxSmall, (floatArrayOf(156f, 60f, 178f, 80f)) to goldPixel),
+        )
+        assertEquals(
+            ResourceKind.GOLD,
+            sampleAt(boxSmall, (floatArrayOf(72f, 60f, 94f, 80f)) to goldPixel),
+        )
+        // Taller price box (height 44): the window grows with the row.
+        val boxTall = OcrBox(100, 50, 190, 94)
+        assertEquals(
+            ResourceKind.GOLD,
+            sampleAt(boxTall, (floatArrayOf(205f, 50f, 250f, 94f)) to goldPixel),
+        )
+        assertEquals(
+            ResourceKind.GOLD,
+            sampleAt(boxTall, (floatArrayOf(30f, 50f, 75f, 94f)) to goldPixel),
+        )
+    }
+
+    @Test
+    fun `a purple icon with nearby gold text stays elixir`() {
+        val box = OcrBox(100, 60, 150, 80)
+        val rects = arrayOf<Pair<FloatArray, Int>>(
+            (floatArrayOf(72f, 60f, 94f, 80f)) to elixirPixel,
+        ) + textStrokes(162f, 62f, goldPixel)
+        assertEquals(ResourceKind.ELIXIR, sampleAt(box, *rects))
+    }
+
+    @Test
+    fun `a gold icon with nearby purple text stays gold`() {
+        val box = OcrBox(100, 60, 150, 80)
+        val rects = arrayOf<Pair<FloatArray, Int>>(
+            (floatArrayOf(156f, 60f, 178f, 80f)) to goldPixel,
+        ) + textStrokes(72f, 62f, elixirPixel)
+        assertEquals(ResourceKind.GOLD, sampleAt(box, *rects))
+    }
+
+    @Test
+    fun `both sides agreeing on gold is gold`() {
+        val box = OcrBox(100, 60, 150, 80)
+        assertEquals(
+            ResourceKind.GOLD,
+            sampleAt(
+                box,
+                (floatArrayOf(72f, 60f, 94f, 80f)) to goldPixel,
+                (floatArrayOf(156f, 60f, 178f, 80f)) to goldPixel,
+            ),
         )
     }
 }

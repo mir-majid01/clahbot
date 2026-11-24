@@ -42,6 +42,14 @@ sealed interface ReacquisitionResult {
         val dryRun: Boolean = true,
         /** The row still needs an explicit tap authorization by another layer. */
         val tappingEnabled: Boolean,
+        /**
+         * True only when the row identity AND affordability AND builder evidence
+         * passed. A re-acquired row with a blocker must never be displayed as a
+         * ready upgrade.
+         */
+        val ready: Boolean,
+        /** Every failed post-identity check (affordability, builder, reserve). */
+        val blockers: List<String>,
         val detail: String,
     ) : ReacquisitionResult
 
@@ -65,10 +73,14 @@ sealed interface ReacquisitionResult {
  *    changed (level, price, currency, count, title);
  *  - the list re-ordered so the row no longer sits at its planned index;
  *  - the anchor band moved further than [MAX_ANCHOR_SHIFT_BANDS];
- *  - the price or the resource is unknown, the balance is unreadable/stale, or
- *    the balance cannot pay while keeping the reserve;
- *  - a free regular builder is not manually confirmed, or a Goblin offer is the
- *    only builder.
+ *  - the resource is unknown (a row whose price cannot be attributed to gold or
+ *    elixir is never targeted).
+ *
+ * Affordability and builder evidence do not invalidate the ROW: they are
+ * reported as [ReacquisitionResult.Acquired.blockers] and force
+ * [ReacquisitionResult.Acquired.ready] to false. An unknown balance is a
+ * blocker, never "affordable", and an unconfirmed builder keeps builder
+ * authority Unknown.
  *
  * There is no gesture, no device call and no tap in this file. Even an
  * [ReacquisitionResult.Acquired] is only a statement that a future, separately
@@ -182,6 +194,7 @@ object WallTargetReacquisition {
         if (currency != "gold" && currency != "elixir") {
             return abort("the row's resource is unknown; it is never assumed affordable or free")
         }
+        val blockers = mutableListOf<String>()
         val balance = if (currency == "gold") frame.gold else frame.elixir
         val stale = if (currency == "gold") frame.goldStale else frame.elixirStale
         check(
@@ -193,17 +206,22 @@ object WallTargetReacquisition {
                 else -> "$currency balance $balance"
             },
         )
-        if (balance == null || stale) {
-            return abort("$currency balance is unknown; affordability is unknown, not affordable")
+        if (balance == null) {
+            blockers += "$currency balance is unknown; affordability is unknown, not affordable"
+        } else if (stale) {
+            blockers += "$currency balance is stale; affordability is unknown"
+        } else {
+            val reserve = if (currency == "gold") reserves.goldReserve else reserves.elixirReserve
+            val after = balance - row.price
+            check(
+                "affordable within reserve",
+                after >= reserve,
+                "$currency $balance - ${row.price} = $after (reserve $reserve)",
+            )
+            if (after < reserve) {
+                blockers += "$currency $balance cannot pay ${row.price} while keeping $reserve"
+            }
         }
-        val reserve = if (currency == "gold") reserves.goldReserve else reserves.elixirReserve
-        val after = balance - row.price
-        check(
-            "affordable within reserve",
-            after >= reserve,
-            "$currency $balance - ${row.price} = $after (reserve $reserve)",
-        )
-        if (after < reserve) return abort("$currency $balance cannot pay ${row.price} while keeping $reserve")
 
         val free = frame.freeBuilders
         check(
@@ -215,16 +233,24 @@ object WallTargetReacquisition {
                 else -> "$free free builder(s), manually confirmed"
             },
         )
-        if (!frame.buildersConfirmed || free == null || free <= 0) {
-            return abort("no confirmed free regular builder; builder authority stays Unknown")
+        if (!frame.buildersConfirmed) {
+            blockers += "no manually confirmed free regular builder; builder authority stays Unknown"
+        } else if (free == null || free <= 0) {
+            blockers += "no free regular builder was observed"
         }
 
         return ReacquisitionResult.Acquired(
             candidate = row,
             checks = checks.toList(),
             tappingEnabled = frame.tappingEnabled,
-            detail = "re-acquired level ${row.level} at ${row.price} $currency " +
-                "(list index ${row.listIndex}) — dry run, no tap dispatched",
+            ready = blockers.isEmpty(),
+            blockers = blockers.toList(),
+            detail = buildString {
+                append("re-acquired level ${row.level} ")
+                append("x${row.count ?: "?"} at ${row.price} $currency ")
+                append("(list index ${row.listIndex}, row ${row.id}) — dry run, no tap dispatched")
+                if (blockers.isNotEmpty()) append("; not ready: ${blockers.joinToString("; ")}")
+            },
         )
     }
 }
