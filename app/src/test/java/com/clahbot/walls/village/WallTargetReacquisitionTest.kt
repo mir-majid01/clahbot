@@ -1,5 +1,6 @@
 package com.clahbot.walls.village
 
+import com.clahbot.walls.TargetMode
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallRowState
 import org.junit.Assert.assertEquals
@@ -195,5 +196,77 @@ class WallTargetReacquisitionTest {
         )
 
         assertTrue(result is ReacquisitionResult.Aborted)
+    }
+
+    // --- explicit targets and positional evidence ---------------------------
+
+    private fun descriptor(
+        count: Int? = 298,
+        price: Long? = 2_000_000,
+        currency: String? = "gold",
+        listIndex: Int? = 0,
+        rowKeys: List<String> = listOf(candidateId),
+        sessionId: String = "session-1",
+    ) = TargetDescriptor(
+        mode = TargetMode.EXPLICIT,
+        level = 13,
+        count = count,
+        price = price,
+        currency = currency,
+        listIndex = listIndex,
+        rowKeys = rowKeys,
+        anchorBand = 20,
+        scanId = 10L,
+        sessionId = sessionId,
+        villageTag = "#QP2YG0JRJ",
+        sourceRowId = candidateId,
+    )
+
+    @Test
+    fun `an explicit descriptor re-acquires the followed row`() {
+        val result = WallTargetReacquisition.reacquire(descriptor(), frame())
+
+        val acquired = result as ReacquisitionResult.Acquired
+        assertEquals(13, acquired.candidate.level)
+        assertTrue(acquired.dryRun)
+        assertFalse(acquired.tappingEnabled)
+        assertTrue(acquired.ready)
+    }
+
+    @Test
+    fun `a changed viewport signature refuses a re-ordered list`() {
+        val result = WallTargetReacquisition.reacquire(
+            descriptor(),
+            frame(
+                rows = listOf(
+                    row(index = 0),
+                    row(level = 12, count = 40, price = 1_000_000, index = 1, id = "other"),
+                )
+            ),
+        )
+
+        val aborted = result as ReacquisitionResult.Aborted
+        assertTrue(aborted.reason.contains("re-ordered"))
+    }
+
+    @Test
+    fun `a fresh frame from a superseded session is refused`() {
+        val result = WallTargetReacquisition.reacquire(
+            descriptor(sessionId = "session-1"),
+            frame().copy(sessionId = "session-2"),
+        )
+
+        val aborted = result as ReacquisitionResult.Aborted
+        assertTrue(aborted.reason.contains("session"))
+    }
+
+    @Test
+    fun `a target that was never seen has no positional evidence to trust`() {
+        val result = WallTargetReacquisition.reacquire(
+            descriptor(listIndex = null, rowKeys = emptyList()),
+            frame(),
+        )
+
+        assertTrue(result is ReacquisitionResult.Acquired)
     }
 }

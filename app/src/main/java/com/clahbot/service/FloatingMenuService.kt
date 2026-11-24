@@ -113,7 +113,15 @@ import com.clahbot.walls.village.ReacquisitionResult
 import com.clahbot.walls.village.VillageLiveScanSession
 import com.clahbot.walls.village.VillageProfileRepository
 import com.clahbot.walls.village.WallTargetReacquisition
+import com.clahbot.walls.village.TargetDescriptor
 import com.clahbot.walls.WallCurrency
+import com.clahbot.walls.WallListTraversal
+import com.clahbot.walls.WallMenu
+import com.clahbot.walls.WallRowState
+import com.clahbot.walls.TargetFollowReport
+import com.clahbot.walls.TargetFollowStatus
+import com.clahbot.walls.TargetMode
+import com.clahbot.walls.WallTargetSpec
 import com.clahbot.input.BuiltGesture
 import com.clahbot.input.GetEventDiscovery
 import com.clahbot.input.InputAccessManager
@@ -1430,11 +1438,22 @@ class FloatingMenuService : Service() {
         val reacquisitionLine = when {
             reacquisition == null -> "Reacquire: not run"
             reacquisition.acquired && reacquisition.ready ->
-                "Reacquire: row ${reacquisition.rowId} READY (dry run, no tap)"
+                "Reacquire: ${reacquisition.mode ?: "target"} row ${reacquisition.rowId} READY (dry run, no tap)"
             reacquisition.acquired ->
-                "Reacquire: row ${reacquisition.rowId} NOT ready — " +
+                "Reacquire: ${reacquisition.mode ?: "target"} row ${reacquisition.rowId} NOT ready — " +
                     reacquisition.blockers.joinToString("; ")
             else -> "Reacquire: refused — ${reacquisition.refusal ?: "unknown"}"
+        }
+        val follow = report.target
+        val targetLine = buildString {
+            append("Target: ").append(follow?.mode?.name ?: "PRIORITY")
+            append(" · ").append(follow?.status?.name ?: "not followed")
+            if (follow != null) {
+                if (follow.viewport > 0) append(" · viewport ").append(follow.viewport)
+                append(if (follow.stoppedEarly) " · stopped early" else " · list completed")
+                append(" · ").append(follow.detail)
+            }
+            append(" · DRY RUN — NO WALL TAPS")
         }
         val body = "$listState · ${report.candidates.size} row(s) " +
             "(${report.identifiedRows} identified · ${report.partialRows} partial · " +
@@ -1442,6 +1461,7 @@ class FloatingMenuService : Service() {
             " · ${report.eligible.size} eligible · $picked · $pay"
         return head + "\n" + body +
             "\n" + balances +
+            "\n" + targetLine +
             "\n" + reacquisitionLine +
             (report.selectedAffordability
                 .takeIf { it.isNotBlank() && report.selected != null }
@@ -1539,6 +1559,16 @@ class FloatingMenuService : Service() {
         hapticEvent()
         autoWallsScanJob = scope.launch {
             val planner = villageProfileRepository
+            // A pinned target is captured BEFORE the session starts so the scan
+            // can follow it and stop on evidence instead of relying on a delay.
+            val explicitTarget = planner.state.value.runtime.explicitTarget
+            val targetSpec = explicitTarget?.let { target ->
+                WallTargetSpec(
+                    mode = TargetMode.EXPLICIT,
+                    level = target.level,
+                    count = target.count,
+                )
+            }
             val session = if (planner.state.value.activeTag != null) {
                 planner.beginLiveScanSession()
             } else {
@@ -1553,6 +1583,7 @@ class FloatingMenuService : Service() {
                         log = { message -> AppEventLog.log(message) },
                         startedAtMillis = scanStartedAt,
                         profileTag = { planner.state.value.activeTag },
+                        target = targetSpec,
                         onPhase = { phase, detail ->
                             AppEventLog.log("auto-walls-ui phase=${phase.name} $detail")
                             scope.launch { setWallScanBusy(true, phase.label()) }
@@ -1573,7 +1604,11 @@ class FloatingMenuService : Service() {
                     is VillageProfileRepository.ScanPublishResult.Rejected ->
                         AppEventLog.log("auto-walls: planner evidence rejected: ${published.reason}")
                     is VillageProfileRepository.ScanPublishResult.Accepted ->
-                        runDryRunReacquisition(planner, session, result)
+                        if (targetSpec != null) {
+                            finishExplicitTarget(planner, session, result, targetSpec)
+                        } else {
+                            followPriorityTarget(planner, session, result)
+                        }
                 }
             }
             refreshAutoWalls()
@@ -1603,19 +1638,43 @@ class FloatingMenuService : Service() {
     }
 
     /**
-     * Dry-run target re-acquisition after a COMPLETE scan and priority selection.
-     *
-     * The safest place for this is immediately after the scan evidence was
-     * accepted, because the wall list is still open and nothing has interacted
-     * with it yet. It takes a FRESH screenshot (capture + OCR only), re-acquires
-     * the planned row by full identity and publishes the outcome for the
-     * diagnostic panel. It never taps, scrolls, opens a dialog or writes
-     * inventory: [AutoWallsDevice.observe] is read-only.
-     *
-     * On any failure the reason is published instead of a target, so the UI can
-     * never show a candidate as ready without a successful re-acquisition.
+     * Explicit target mode: the scan itself followed the pinned row and stopped
+     * on evidence. Only a FOUND result proceeds to a fresh-frame re-check.
      */
-    private suspend fun runDryRunReacquisition(
+    private suspend fun finishExplicitTarget(
+        planner: VillageProfileRepository,
+        session: VillageLiveScanSession,
+        report: AutoWallsScanReport,
+        spec: WallTargetSpec,
+    ) {
+        val follow = report.target
+        if (follow == null || follow.status != TargetFollowStatus.FOUND) {
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(
+                    emptyList(),
+                    follow?.detail ?: "the explicit target was not proven on screen",
+                ),
+                target = pendingDescriptor(spec, report, session),
+                follow = follow,
+            )
+            AppEventLog.log(
+                "auto-walls-follow: explicit ${spec.label} not acquired: " +
+                    (follow?.detail ?: "no target evidence")
+            )
+            return
+        }
+        reacquireFollowedTarget(planner, session, report, follow, report.scanId, spec.mode)
+    }
+
+    /**
+     * Priority mode: the whole list must be scanned before the plan is global.
+     * The planned row is then followed by a SECOND bounded read-only traversal
+     * (same scanner, same ScanGate, same GestureAuthority) that stops as soon
+     * as the row is proven and leaves the list in place. Its report is NOT
+     * published as scan evidence: the complete first scan stays the authority.
+     */
+    private suspend fun followPriorityTarget(
         planner: VillageProfileRepository,
         session: VillageLiveScanSession,
         report: AutoWallsScanReport,
@@ -1625,17 +1684,108 @@ class FloatingMenuService : Service() {
         if (plan == null || head == null) {
             planner.publishReacquisition(
                 session,
-                ReacquisitionResult.Aborted(
-                    emptyList(),
-                    "no eligible priority target; nothing to re-acquire",
-                ),
+                ReacquisitionResult.Aborted(emptyList(), "no eligible priority target; nothing to follow"),
             )
             return
         }
         if (!report.captured || !report.bottomReached) {
             planner.publishReacquisition(
                 session,
-                ReacquisitionResult.Aborted(emptyList(), "the scan is incomplete; refusing to target a row"),
+                ReacquisitionResult.Aborted(
+                    emptyList(),
+                    "the scan is incomplete; a priority target needs the whole list",
+                ),
+            )
+            return
+        }
+        val spec = WallTargetSpec(
+            mode = TargetMode.PRIORITY,
+            level = head.level,
+            count = head.sourceCount,
+            price = head.price,
+            currency = head.currency,
+        )
+        val followReport = try {
+            AutoWallsScanner(
+                repository = autoWallsRepository,
+                device = AutoWallsDevice(
+                    gameEngine,
+                    resultsReader,
+                    sharedGestureAuthority ?: GestureAuthority.shared(),
+                ),
+                log = { message -> AppEventLog.log(message) },
+                startedAtMillis = System.currentTimeMillis(),
+                profileTag = { planner.state.value.activeTag },
+                target = spec,
+            ).scan()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppEventLog.log("auto-walls-follow: priority traversal failed: ${e.message}")
+            null
+        }
+        // The follow pass writes its own partial report through the scanner's
+        // normal persistence. Put the complete evidence back so the controller
+        // keeps showing the scan that actually chose the priority target.
+        autoWallsRepository.saveScan(report)
+        val follow = followReport?.target
+        if (follow == null || follow.status != TargetFollowStatus.FOUND) {
+            val reason = follow?.detail ?: "the priority target could not be followed"
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(emptyList(), reason),
+                target = pendingDescriptor(spec, report, session),
+                follow = follow,
+            )
+            AppEventLog.log("auto-walls-follow: priority ${spec.label} not acquired: $reason")
+            return
+        }
+        reacquireFollowedTarget(
+            planner,
+            session,
+            report,
+            follow,
+            followReport.scanId,
+            TargetMode.PRIORITY,
+        )
+    }
+
+    /**
+     * Fresh-frame re-acquisition of a row the follow pass proved on screen.
+     *
+     * The fresh capture is read-only. The descriptor carries the discovery
+     * frame's local position and full row signature, so a re-ordered list is
+     * refused instead of trusted. Builder availability is never inferred.
+     */
+    private suspend fun reacquireFollowedTarget(
+        planner: VillageProfileRepository,
+        session: VillageLiveScanSession,
+        report: AutoWallsScanReport,
+        follow: TargetFollowReport,
+        targetScanId: Long,
+        mode: TargetMode,
+    ) {
+        val activeTag = planner.state.value.activeTag
+        val descriptor = TargetDescriptor(
+            mode = mode,
+            level = follow.level,
+            count = follow.count,
+            price = follow.price,
+            currency = follow.currency,
+            listIndex = follow.listIndex,
+            rowKeys = follow.rowKeys,
+            anchorBand = follow.anchorBand,
+            scanId = targetScanId,
+            sessionId = session.id,
+            villageTag = report.profileTag ?: activeTag.orEmpty(),
+            sourceRowId = follow.rowId,
+        )
+        if (activeTag == null) {
+            planner.publishReacquisition(
+                session,
+                ReacquisitionResult.Aborted(emptyList(), "no active profile; refusing to re-acquire"),
+                target = descriptor,
+                follow = follow,
             )
             return
         }
@@ -1652,35 +1802,61 @@ class FloatingMenuService : Service() {
         if (fresh == null) {
             planner.publishReacquisition(
                 session,
-                ReacquisitionResult.Aborted(emptyList(), "no fresh frame was captured; refusing a stale anchor"),
+                ReacquisitionResult.Aborted(
+                    emptyList(),
+                    "no fresh frame was captured; refusing a stale anchor",
+                ),
+                target = descriptor,
+                follow = follow,
             )
             return
         }
         val counters = fresh.counters()
+        val rows = fresh.candidates()
+        val match = rows.firstOrNull { it.id == follow.rowId }
+            ?: rows.firstOrNull { row ->
+                row.state == WallRowState.IDENTIFIED &&
+                    row.level == follow.level &&
+                    (follow.count == null || row.count == follow.count) &&
+                    (follow.price == null || row.price == follow.price) &&
+                    (follow.currency == null || row.currency.equals(follow.currency, ignoreCase = true))
+            }
+        val menu = WallMenu.inspect(fresh.lines, fresh.height, fresh.width)
+        val freshBand = match?.title?.let { title ->
+            WallListTraversal.bandForTitle(
+                fresh.lines,
+                menu.listTop.takeIf { it > 0 },
+                title,
+            )
+        }
         val config = autoWallsRepository.loadConfig()
         val frame = ReacquisitionFrame(
-            rows = fresh.candidates(),
+            rows = rows,
             captured = true,
-            scanId = report.scanId,
+            scanId = targetScanId,
             villageTag = report.profileTag,
+            sessionId = session.id,
             gold = counters.gold,
             elixir = counters.elixir,
             goldStale = counters.goldStale,
             elixirStale = counters.elixirStale,
+            plannedAnchorBand = follow.anchorBand,
+            freshAnchorBand = freshBand,
             freeBuilders = report.builderFree,
             // Builder availability is never inferred; the user must confirm it.
             buildersConfirmed = false,
             tappingEnabled = config.allowTapping,
         )
         val result = WallTargetReacquisition.reacquire(
-            plan = plan,
+            target = descriptor,
             frame = frame,
             reserves = autoWallsRepository.loadTrigger().config,
-            expectedProfileTag = planner.state.value.activeTag,
+            expectedProfileTag = activeTag,
+            expectedSessionId = session.id,
         )
-        val stored = planner.publishReacquisition(session, result)
+        val stored = planner.publishReacquisition(session, result, descriptor, follow)
         AppEventLog.log(
-            "auto-walls-reacquire: plan L${head.level} row=${head.sourceCandidateId} " +
+            "auto-walls-reacquire: mode=$mode ${follow.level} row=${follow.rowId} " +
                 "stored=$stored result=${result::class.simpleName} " +
                 when (result) {
                     is ReacquisitionResult.Acquired ->
@@ -1689,6 +1865,22 @@ class FloatingMenuService : Service() {
                 }
         )
     }
+
+    /** Descriptor for a target that was never proven on screen. */
+    private fun pendingDescriptor(
+        spec: WallTargetSpec,
+        report: AutoWallsScanReport,
+        session: VillageLiveScanSession,
+    ) = TargetDescriptor(
+        mode = spec.mode,
+        level = spec.level,
+        count = spec.count,
+        price = spec.price,
+        currency = spec.currency,
+        scanId = report.scanId,
+        sessionId = session.id,
+        villageTag = report.profileTag.orEmpty(),
+    )
 
     /** Manual scan: read the wall list already on screen. */
     private fun startAutoWallsScan() = launchAutoWallsScan(runNow = false)

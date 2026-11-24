@@ -108,6 +108,11 @@ data class AutoWallsScanReport(
      * account's inventory. This is a label only: it grants no authorization.
      */
     val profileTag: String? = null,
+    /**
+     * Target-following evidence for this traversal, when a target was tracked.
+     * Null means this was an ordinary top-to-bottom scan.
+     */
+    val target: TargetFollowReport? = null,
     /** How completely and honestly the scan concluded. */
     val outcome: ScanOutcome = ScanOutcome.BOTTOM_UNCONFIRMED,
 ) {

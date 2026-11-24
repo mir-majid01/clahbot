@@ -1106,6 +1106,61 @@ fun AcVillagePlannerSection(
                                 is ManualReconciliation.Result.None -> Unit
                             }
                         }
+                        // --- Target following (dry run) ----------------------------
+                        AcDivider()
+                        AcSectionLabel("TARGET FOLLOWING (DRY RUN)")
+                        AcKeyValueRow("Mode", VillagePlannerPresenter.targetingText(state))
+                        state.runtime.explicitTarget?.let { target ->
+                            AcKeyValueRow(
+                                "Pinned target",
+                                "${target.label} · next scan stops when the row is proven",
+                            )
+                        }
+                        state.runtime.targetFollow?.let { follow ->
+                            AcKeyValueRow(
+                                "Follow",
+                                follow.status.name.lowercase().replace('_', ' ') +
+                                    (if (follow.viewport > 0) " · viewport ${follow.viewport}" else "") +
+                                    (if (follow.stoppedEarly) " · stopped early" else " · list completed"),
+                                if (follow.found) AcTone.SUCCESS else AcTone.WARN,
+                            )
+                            Text(
+                                "• ${follow.detail}",
+                                fontSize = 9.5.sp,
+                                color = Color(Ds.MUTED),
+                            )
+                        }
+                        val trackable = state.runtime.plan?.eligible.orEmpty().take(6)
+                        if (trackable.isNotEmpty()) {
+                            Text(
+                                "Pin a row for the next scan (explicit mode):",
+                                fontSize = 9.5.sp,
+                                color = Color(Ds.MUTED),
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            trackable.forEach { item ->
+                                AcTextAction("Track L${item.level} x${item.remaining}") {
+                                    plannerScope.launch {
+                                        val pinned = repository.setExplicitTarget(item.level, item.remaining)
+                                        notice = if (pinned) {
+                                            "Next scan will follow L${item.level} and stop on evidence."
+                                        } else {
+                                            "That level is not in the imported inventory; nothing was pinned."
+                                        }
+                                        noticeIsError = !pinned
+                                    }
+                                }
+                            }
+                        }
+                        if (state.runtime.explicitTarget != null) {
+                            AcTextAction("Clear explicit target") {
+                                plannerScope.launch {
+                                    repository.clearExplicitTarget()
+                                    notice = "Explicit target cleared; the next scan is a priority scan."
+                                    noticeIsError = false
+                                }
+                            }
+                        }
                         // Dry-run re-acquisition of the planned row on a fresh
                         // frame. A pick is only shown as ready when it passed
                         // identity, affordability and builder evidence.

@@ -108,6 +108,17 @@ object WallListTraversal {
             WallAnchor(key = key, band = box.centerY / POSITION_BAND_PX, centerY = box.centerY)
         }.sortedWith(compareBy({ it.centerY }, { it.key }))
 
+    /**
+     * Vertical band of one row title on this capture, or null when the title is
+     * not among the readable anchors. Used to attach positional evidence to a
+     * followed target without inventing geometry.
+     */
+    fun bandForTitle(lines: List<OcrLine>, listTop: Int?, title: String?): Int? {
+        if (title.isNullOrBlank()) return null
+        val key = normalize(title)
+        return anchors(lines, listTop).firstOrNull { it.key == key }?.band
+    }
+
     /** The panel pixels as coarse mean-luminance bands: an OCR-free signal. */
     data class WallVisualProfile(val bands: List<Int>) {
         val isEmpty: Boolean get() = bands.isEmpty()

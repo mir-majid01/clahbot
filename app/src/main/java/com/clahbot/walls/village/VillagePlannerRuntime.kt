@@ -1,7 +1,11 @@
 package com.clahbot.walls.village
 
 import com.clahbot.walls.AutoWallsScanReport
+import com.clahbot.walls.TargetFollowReport
+import com.clahbot.walls.TargetFollowStatus
+import com.clahbot.walls.TargetMode
 import com.clahbot.walls.WallSelectionConfig
+import com.clahbot.walls.WallSelectionStrategy
 
 /**
  * Opaque, process-session identity for one live wall scan.
@@ -22,6 +26,19 @@ data class VillageLiveScanSession internal constructor(
  * the report and session in one value prevents a report from one session
  * being paired later with a plan or reconciliation from another session.
  */
+/**
+ * A target the user explicitly pinned before scanning. It carries only the
+ * identity the profile can honestly know (level and expected piece count);
+ * price/currency are learned from the scan when visible.
+ */
+data class ExplicitTarget(
+    val level: Int,
+    val count: Int?,
+    val selectedAtMillis: Long,
+) {
+    val label: String get() = "L$level" + (count?.let { " x$it" } ?: "")
+}
+
 data class VillageLiveScanEvidence internal constructor(
     val session: VillageLiveScanSession,
     val report: AutoWallsScanReport,
@@ -53,6 +70,14 @@ data class ReacquisitionDiagnostic(
     /** Exact refusal reason when [acquired] is false. */
     val refusal: String? = null,
     val blockers: List<String> = emptyList(),
+    /** EXPLICIT or PRIORITY; null for legacy diagnostics. */
+    val mode: TargetMode? = null,
+    /** Follow status that produced the fresh frame (FOUND on any acquisition). */
+    val discovery: TargetFollowStatus? = null,
+    /** True when the traversal stopped before the bottom to follow the row. */
+    val stoppedEarly: Boolean = false,
+    /** Viewport where the target was proven. */
+    val viewport: Int? = null,
     /** False in every current build; no re-acquisition path taps. */
     val tapped: Boolean = false,
 )
@@ -70,6 +95,10 @@ data class VillagePlannerRuntime(
     val reconciliation: VillageReconciliation? = null,
     val plan: WallQueuePlan? = null,
     val authorization: AuthorizationDecision? = null,
+    /** Target the user pinned for the next scan, cleared on profile switch. */
+    val explicitTarget: ExplicitTarget? = null,
+    /** Evidence of the last target-following traversal (explicit or priority). */
+    val targetFollow: TargetFollowReport? = null,
     /** Dry-run fresh-frame re-acquisition of the plan's head row, when run. */
     val reacquisition: ReacquisitionDiagnostic? = null,
     val lastRefusal: String? = null,
@@ -86,6 +115,7 @@ data class VillagePlannerStatus(
     val verification: String,
     val scan: String,
     val priority: String,
+    val targeting: String,
     val refusal: String,
 )
 
@@ -171,7 +201,57 @@ object VillagePlannerPresenter {
             verification = state.verification.label,
             scan = scanText,
             priority = priorityText,
+            targeting = targetingText(state),
             refusal = refusal,
         )
+    }
+
+    /**
+     * Targeting mode, strategy, follow state and the dry-run banner, in one
+     * compact line shared by the controller and dashboard.
+     */
+    fun targetingText(state: VillageProfileRepository.State): String {
+        val runtime = state.runtime
+        val follow = runtime.targetFollow
+        val mode = runtime.reacquisition?.mode ?: follow?.mode
+        val explicit = runtime.explicitTarget
+        val strategy = strategyLabel(runtime.selection.strategy)
+        return buildString {
+            when {
+                mode == com.clahbot.walls.TargetMode.EXPLICIT ->
+                    append("EXPLICIT ").append(follow?.let { "L${it.level}" } ?: explicit?.label ?: "target")
+                mode == com.clahbot.walls.TargetMode.PRIORITY ->
+                    append("PRIORITY ").append(strategy)
+                explicit != null ->
+                    append("EXPLICIT ").append(explicit.label).append(" queued for next scan")
+                else -> append("PRIORITY ").append(strategy).append(" (next complete scan)")
+            }
+            runtime.scan?.let { scan ->
+                append(if (scan.bottomReached) " · list complete" else " · stopped early")
+            }
+            follow?.let { report ->
+                append(" · ").append(followLabel(report.status))
+                if (report.viewport > 0) append(" at viewport ").append(report.viewport)
+            }
+            append(" · DRY RUN — NO WALL TAPS")
+        }
+    }
+
+    private fun strategyLabel(strategy: WallSelectionStrategy): String = when (strategy) {
+        WallSelectionStrategy.CHEAPEST_FIRST -> "cheapest first"
+        WallSelectionStrategy.HIGHEST_LEVEL_FIRST -> "highest level"
+        WallSelectionStrategy.LOWEST_LEVEL_FIRST -> "lowest level"
+        WallSelectionStrategy.FIRST_IN_LIST -> "list order"
+        WallSelectionStrategy.CUSTOM -> "custom order"
+    }
+
+    private fun followLabel(status: TargetFollowStatus): String = when (status) {
+        TargetFollowStatus.SEARCHING -> "searching"
+        TargetFollowStatus.FOUND -> "target found"
+        TargetFollowStatus.AMBIGUOUS -> "target ambiguous"
+        TargetFollowStatus.IDENTITY_CHANGED -> "target identity changed"
+        TargetFollowStatus.LOST -> "target lost"
+        TargetFollowStatus.NOT_FOUND -> "target not found"
+        TargetFollowStatus.UNREADABLE -> "target not proven (unreadable)"
     }
 }

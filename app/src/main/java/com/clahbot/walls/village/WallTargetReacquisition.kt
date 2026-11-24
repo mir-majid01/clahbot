@@ -1,5 +1,6 @@
 package com.clahbot.walls.village
 
+import com.clahbot.walls.TargetMode
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallRowState
 import com.clahbot.walls.WallTriggerConfig
@@ -15,11 +16,13 @@ data class ReacquisitionFrame(
     val captured: Boolean = true,
     val scanId: Long = 0L,
     val villageTag: String? = null,
+    /** Live-scan session this fresh frame belongs to, when known. */
+    val sessionId: String? = null,
     val gold: Long? = null,
     val elixir: Long? = null,
     val goldStale: Boolean = true,
     val elixirStale: Boolean = true,
-    /** Vertical anchor band the planned row occupied on the scan, if known. */
+    /** Vertical anchor band the planned row occupied on the discovery frame. */
     val plannedAnchorBand: Int? = null,
     /** Vertical anchor band the row occupies on this fresh capture, if known. */
     val freshAnchorBand: Int? = null,
@@ -28,6 +31,34 @@ data class ReacquisitionFrame(
     val buildersConfirmed: Boolean = false,
     /** The Allow Wall Tapping setting. This component never taps regardless. */
     val tappingEnabled: Boolean = false,
+)
+
+/**
+ * The physical row a follow pass proved on screen, carried into the fresh-frame
+ * re-check.
+ *
+ * [listIndex] and [rowKeys] are POSITIONAL evidence from the discovery frame:
+ * they are viewport-local, never a permanent wall id. They are used only to
+ * prove the fresh frame still shows the same neighbourhood, which is why a
+ * re-ordered list is refused instead of trusted.
+ */
+data class TargetDescriptor(
+    val mode: TargetMode,
+    val level: Int,
+    val count: Int? = null,
+    val price: Long? = null,
+    val currency: String? = null,
+    val title: String? = null,
+    /** Viewport-local position on the discovery frame. */
+    val listIndex: Int? = null,
+    /** Full row-id signature of the discovery viewport, in list order. */
+    val rowKeys: List<String> = emptyList(),
+    /** Title band on the discovery frame. */
+    val anchorBand: Int? = null,
+    val scanId: Long = 0L,
+    val sessionId: String = "",
+    val villageTag: String,
+    val sourceRowId: String? = null,
 )
 
 /** Outcome of one dry-run target re-acquisition. */
@@ -60,18 +91,19 @@ sealed interface ReacquisitionResult {
 }
 
 /**
- * Re-acquires the priority queue's head row on a fresh frame (dry run only).
+ * Re-acquires a followed wall row on a fresh frame (dry run only).
  *
  * A priority level is not a physical wall: several rows can share a level, and
- * the list re-orders after an upgrade. So the planned identity is looked up
- * again by full identity (level + price + currency + wall count + title), never
- * by trusting the old anchor or list index alone. The acquisition is refused
- * when:
+ * the list re-orders after an upgrade. So the target is looked up again by its
+ * full identity (level + every known field), never by trusting an old anchor or
+ * a previous global list index. The acquisition is refused when:
  *
- *  - the frame was not captured, or belongs to another profile/scan;
- *  - the row is absent, appears more than once (ambiguous), or its identity
- *    changed (level, price, currency, count, title);
- *  - the list re-ordered so the row no longer sits at its planned index;
+ *  - the frame was not captured, or belongs to another profile/session/scan;
+ *  - no row matches the target, or more than one does (ambiguous);
+ *  - the row's known identity changed (price/currency/count);
+ *  - the positional evidence from the discovery frame no longer holds: a
+ *    different local index or a different row signature means the list
+ *    re-ordered;
  *  - the anchor band moved further than [MAX_ANCHOR_SHIFT_BANDS];
  *  - the resource is unknown (a row whose price cannot be attributed to gold or
  *    elixir is never targeted).
@@ -89,14 +121,48 @@ sealed interface ReacquisitionResult {
  */
 object WallTargetReacquisition {
 
-    /** Anchor noise tolerance, in [WallListTraversal.POSITION_BAND_PX] bands. */
+    /** Anchor noise tolerance, in [com.clahbot.walls.WallListTraversal.POSITION_BAND_PX] bands. */
     const val MAX_ANCHOR_SHIFT_BANDS = 2
 
+    /**
+     * Compatibility entry point for a plan head. A plan's source index is a
+     * GLOBAL merged index from the whole scan, so it can only be used when the
+     * fresh frame is the same viewport; callers that followed the row should
+     * pass the [TargetDescriptor] built from the follow frame instead.
+     */
     fun reacquire(
         plan: WallQueuePlan,
         frame: ReacquisitionFrame,
         reserves: WallTriggerConfig = WallTriggerConfig(),
         expectedProfileTag: String? = plan.villageTag,
+    ): ReacquisitionResult {
+        val head = plan.head
+            ?: return ReacquisitionResult.Aborted(emptyList(), "no eligible priority target to re-acquire")
+        if (plan.villageTag.isBlank()) {
+            return ReacquisitionResult.Aborted(emptyList(), "the plan has no profile identity")
+        }
+        val target = TargetDescriptor(
+            mode = TargetMode.PRIORITY,
+            level = head.level,
+            count = head.sourceCount,
+            price = head.price,
+            currency = head.currency,
+            listIndex = head.sourceListIndex,
+            anchorBand = frame.plannedAnchorBand,
+            scanId = plan.scanId,
+            sessionId = plan.sessionId,
+            villageTag = plan.villageTag,
+            sourceRowId = head.sourceCandidateId,
+        )
+        return reacquire(target, frame, reserves, expectedProfileTag, plan.sessionId)
+    }
+
+    fun reacquire(
+        target: TargetDescriptor,
+        frame: ReacquisitionFrame,
+        reserves: WallTriggerConfig = WallTriggerConfig(),
+        expectedProfileTag: String? = target.villageTag,
+        expectedSessionId: String? = null,
     ): ReacquisitionResult {
         val checks = mutableListOf<AuthorizationCheck>()
         fun check(name: String, passed: Boolean, detail: String) {
@@ -105,56 +171,72 @@ object WallTargetReacquisition {
         fun abort(reason: String): ReacquisitionResult.Aborted =
             ReacquisitionResult.Aborted(checks.toList(), reason)
 
-        val head = plan.head
-        check("queue head", head != null, head?.let { "planned level ${it.level}" } ?: "the queue has no eligible head")
-        check("plan profile", plan.villageTag.isNotBlank(), "plan profile ${plan.villageTag}")
-        if (head == null) return abort("no eligible priority target to re-acquire")
-        if (plan.villageTag.isBlank()) return abort("the plan has no profile identity")
+        check("target level", target.level > 0, "planned level ${target.level}")
+        check("plan profile", target.villageTag.isNotBlank(), "plan profile ${target.villageTag}")
+        if (target.level <= 0) return abort("the target has no readable level")
+        if (target.villageTag.isBlank()) return abort("the target has no profile identity")
 
         check("fresh frame captured", frame.captured, if (frame.captured) "fresh frame captured" else "no fresh frame")
         if (!frame.captured) return abort("no fresh frame; refusing to target a stale anchor")
 
         val frameTag = PlayerTags.normalize(frame.villageTag)
-        val planTag = PlayerTags.normalize(plan.villageTag)
+        val planTag = PlayerTags.normalize(target.villageTag)
         val expectedTag = PlayerTags.normalize(expectedProfileTag)
         check(
             "profile identity",
             frameTag != null && planTag != null && frameTag == planTag &&
                 (expectedTag == null || expectedTag == planTag),
-            "fresh frame ${frame.villageTag ?: "unknown"} vs planned ${plan.villageTag}",
+            "fresh frame ${frame.villageTag ?: "unknown"} vs planned ${target.villageTag}",
         )
         if (frameTag == null || planTag == null || frameTag != planTag) {
-            return abort("the fresh frame belongs to ${frame.villageTag ?: "an unknown profile"}, not ${plan.villageTag}")
+            return abort("the fresh frame belongs to ${frame.villageTag ?: "an unknown profile"}, not ${target.villageTag}")
         }
         if (expectedTag != null && expectedTag != planTag) {
             return abort("the active profile $expectedTag is not the planned village $planTag")
         }
 
+        val targetSession = target.sessionId.takeIf { it.isNotBlank() }
+        val frameSession = frame.sessionId?.takeIf { it.isNotBlank() }
+        val expectedSession = expectedSessionId?.takeIf { it.isNotBlank() }
+        check(
+            "session identity",
+            (targetSession == null || frameSession == null || targetSession == frameSession) &&
+                (expectedSession == null || targetSession == null || expectedSession == targetSession),
+            "fresh session ${frameSession ?: "unknown"} vs target ${targetSession ?: "unknown"}",
+        )
+        if (targetSession != null && frameSession != null && targetSession != frameSession) {
+            return abort("the fresh frame belongs to another live-scan session; re-scan before interacting")
+        }
+        if (expectedSession != null && targetSession != null && expectedSession != targetSession) {
+            return abort("the target was discovered in a superseded scan session; re-scan")
+        }
+
         check(
             "landing frame scan",
-            frame.scanId <= 0L || plan.scanId <= 0L || frame.scanId >= plan.scanId,
-            "fresh scan ${frame.scanId} vs planned scan ${plan.scanId}",
+            frame.scanId <= 0L || target.scanId <= 0L || frame.scanId >= target.scanId,
+            "fresh scan ${frame.scanId} vs planned scan ${target.scanId}",
         )
-        if (frame.scanId in 1..plan.scanId.coerceAtLeast(1) - 1) {
+        if (frame.scanId in 1..target.scanId.coerceAtLeast(1) - 1) {
             return abort("the fresh frame is older than the planned scan")
         }
 
-        // Match by complete row identity, never by index alone.
+        // Match by every known piece of row identity, never by index alone.
         val matches = frame.rows.filter { row ->
-            row.level == head.level &&
-                row.price > 0L && head.price != null && row.price == head.price &&
-                head.currency != null && row.currency.equals(head.currency, ignoreCase = true) &&
-                row.count != null && head.sourceCount != null && row.count == head.sourceCount &&
-                row.title != null && head.sourceCandidateId != null &&
-                row.state == WallRowState.IDENTIFIED
+            row.level == target.level &&
+                row.state == WallRowState.IDENTIFIED &&
+                (target.price == null || (row.price > 0L && row.price == target.price)) &&
+                (target.currency == null || row.currency.equals(target.currency, ignoreCase = true)) &&
+                (target.count == null || (row.count != null && row.count == target.count)) &&
+                (target.title == null || row.title != null)
         }
         check(
             "row present once",
             matches.size == 1,
             when {
-                matches.isEmpty() -> "no row at level ${head.level} matching ${head.price} ${head.currency} x${head.sourceCount}"
-                matches.size > 1 -> "${matches.size} identical rows at level ${head.level}; the target is ambiguous"
-                else -> "exactly one matching row at level ${head.level}"
+                matches.isEmpty() -> "no row at level ${target.level} matching ${target.count ?: "?"} " +
+                    "${target.price ?: "?"} ${target.currency ?: "?"}"
+                matches.size > 1 -> "${matches.size} identical rows at level ${target.level}; the target is ambiguous"
+                else -> "exactly one matching row at level ${target.level}"
             },
         )
         when {
@@ -163,17 +245,34 @@ object WallTargetReacquisition {
         }
         val row = matches.single()
 
-        val plannedIndex = head.sourceListIndex
-        check(
-            "list position unchanged",
-            plannedIndex != null && row.listIndex == plannedIndex,
-            "row list index ${row.listIndex} vs planned ${plannedIndex ?: "unknown"}",
-        )
-        if (plannedIndex == null || row.listIndex != plannedIndex) {
-            return abort("the wall list re-ordered (index ${row.listIndex} vs planned ${plannedIndex ?: "unknown"}); re-scan")
+        if (target.listIndex != null) {
+            check(
+                "list position unchanged",
+                row.listIndex == target.listIndex,
+                "row list index ${row.listIndex} vs planned ${target.listIndex}",
+            )
+            if (row.listIndex != target.listIndex) {
+                return abort(
+                    "the wall list re-ordered (index ${row.listIndex} vs planned ${target.listIndex}); re-scan"
+                )
+            }
+        } else {
+            check("list position unchanged", true, "no positional index to compare")
         }
 
-        val plannedBand = frame.plannedAnchorBand
+        if (target.rowKeys.isNotEmpty()) {
+            val actualKeys = frame.rows.sortedBy { it.listIndex }.map { it.id }
+            check(
+                "viewport signature",
+                actualKeys == target.rowKeys,
+                "fresh viewport signature ${actualKeys.size} row(s) vs discovered ${target.rowKeys.size}",
+            )
+            if (actualKeys != target.rowKeys) {
+                return abort("the rows around the target changed since discovery; the list re-ordered — re-scan")
+            }
+        }
+
+        val plannedBand = target.anchorBand
         val freshBand = frame.freshAnchorBand
         if (plannedBand != null && freshBand != null) {
             val shift = kotlin.math.abs(freshBand - plannedBand)
@@ -183,10 +282,10 @@ object WallTargetReacquisition {
                 "anchor band moved $shift band(s) (maximum $MAX_ANCHOR_SHIFT_BANDS)",
             )
             if (shift > MAX_ANCHOR_SHIFT_BANDS) {
-                return abort("the row's anchor moved $shift band(s); the list scrolled since the scan")
+                return abort("the row's anchor moved $shift band(s); the list scrolled since discovery")
             }
         } else {
-            check("anchor stable", true, "no anchor band to compare; identity and list index were verified instead")
+            check("anchor stable", true, "no anchor band to compare; identity and position were verified instead")
         }
 
         val currency = row.currency.lowercase(Locale.US)

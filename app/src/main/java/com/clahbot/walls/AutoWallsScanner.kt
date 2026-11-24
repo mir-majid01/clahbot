@@ -62,6 +62,12 @@ class AutoWallsScanner(
      * account. A label only — it authorizes nothing.
      */
     private val profileTag: () -> String? = { null },
+    /**
+     * Optional read-only target to follow. When set, the traversal stops as
+     * soon as the row is proven on screen and leaves the list in place; it
+     * never selects, taps or upgrades anything.
+     */
+    private val target: WallTargetSpec? = null,
     private val onPhase: (RunNowPhase, String) -> Unit = { _, _ -> }
 ) {
 
@@ -270,7 +276,7 @@ class AutoWallsScanner(
                                         "(${menu.evidence.describe()})"
                                 }
                             )
-                            scanList(frame, config, previousBuilder)
+                            scanList(frame, config, previousBuilder, target)
                         }
                     }
                 }
@@ -396,9 +402,14 @@ class AutoWallsScanner(
     private suspend fun scanList(
         first: WallFrame,
         config: AutoWallsConfig,
-        previousBuilder: BuilderBaseline?
+        previousBuilder: BuilderBaseline?,
+        target: WallTargetSpec? = null,
     ): AutoWallsScanReport {
         var rows = emptyList<WallCandidate>()
+        val tracking = target?.let { WallTargetTracking(it) }
+        var targetReport: TargetFollowReport? = null
+        var leaveListInPlace = false
+        var lastMovement = WallListTraversal.Movement.NO_EVIDENCE
         var counters = readBalances(first, viewport = 1)
         // The builder reading is folded into the last VALIDATED baseline: this
         // scan may not have a clean read, but that must not erase a good count.
@@ -572,6 +583,53 @@ class AutoWallsScanner(
                 previouslyAnchored = WallScreenPhases.isAnchored(phase)
 
                 val found = frame.candidates()
+                if (tracking != null) {
+                    val decision = tracking.observe(
+                        rows = found,
+                        viewport = viewports,
+                        // A list frame that read at least one line is readable;
+                        // an empty capture is not proof the target was passed.
+                        readable = frame.lines.isNotEmpty(),
+                        moved = lastMovement == WallListTraversal.Movement.MOVED,
+                        bottom = false,
+                        anchorBand = WallListTraversal.bandForTitle(
+                            frame.lines,
+                            menu.listTop.takeIf { it > 0 },
+                            target?.title,
+                        ),
+                    )
+                    val stopped = decision as? TargetDecision.Stop
+                    val aborted = decision as? TargetDecision.Abort
+                    if (stopped != null) {
+                        targetReport = stopped.report
+                        // Leave the list exactly where the row was proven: a
+                        // restore swipe here would move the target off screen
+                        // before the fresh-frame re-acquisition.
+                        leaveListInPlace = true
+                        note = "target followed at viewport $viewports " +
+                            "(${stopped.report.detail}); no further swipe sent"
+                        stopReason = "target-found"
+                        log(
+                            "auto-walls-2.0 TARGET_FOUND mode=${stopped.report.mode} " +
+                                "level=${stopped.report.level} row=${stopped.report.rowId} " +
+                                "viewport=$viewports index=${stopped.report.listIndex} " +
+                                "anchor=${stopped.report.anchorBand}; list left in place"
+                        )
+                        break
+                    }
+                    if (aborted != null) {
+                        targetReport = aborted.report
+                        note = aborted.report.detail
+                        stopReason = when (aborted.report.status) {
+                            TargetFollowStatus.AMBIGUOUS -> "target-ambiguous"
+                            TargetFollowStatus.IDENTITY_CHANGED -> "target-identity-changed"
+                            TargetFollowStatus.LOST -> "target-lost"
+                            else -> "target-refused"
+                        }
+                        log("auto-walls-2.0 TARGET_REFUSED ${aborted.report.status}: ${aborted.report.detail}")
+                        break
+                    }
+                }
                 if (found.isEmpty()) {
                     emptyViewports++
                     val warning = if (emptyViewports > WallMenu.EMPTY_VIEWPORT_WARNING) {
@@ -729,6 +787,13 @@ class AutoWallsScanner(
                     traversal = TraversalState.BOTTOM_CONFIRMED
                     bottom = true
                     stopReason = "bottom-confirmed"
+                    if (tracking != null && targetReport == null) {
+                        targetReport = tracking.end(
+                            viewports,
+                            "the list reached its bottom without a row matching ${target?.label}",
+                        )
+                        note = targetReport?.detail
+                    }
                     log(
                         "auto-walls-2.0 BOTTOM_CONFIRMED positions=$viewports " +
                             "scrolls=$scrolled unchangedScrolls=$unchangedScrolls " +
@@ -761,7 +826,7 @@ class AutoWallsScanner(
             // NonCancellable so a cancelled scan still puts the list back where
             // it was; nothing else in the restore path may block the caller.
             val restorePanel = WallListTraversal.measurePanel(frame.lines, frame.width, frame.height)
-            val restored = if (scrolled > 0) {
+            val restored = if (scrolled > 0 && !leaveListInPlace) {
                 withContext(NonCancellable) { device.scrollBack(scrolled, restorePanel) }
             } else {
                 0
@@ -778,13 +843,21 @@ class AutoWallsScanner(
             // settle and the JVM tests are never stuck in a non-cancellable
             // wait.
             try {
-                verifyRestore(scrolled, preScanSignature)
+                if (!leaveListInPlace) verifyRestore(scrolled, preScanSignature)
             } catch (e: CancellationException) {
                 log("auto-walls-2.0 restore verify skipped (scan cancelled)")
                 throw e
             }
         }
 
+        if (tracking != null && targetReport == null) {
+            val unreadable = stopReason == "unreadable-cap" || stopReason == "capture-failed"
+            targetReport = tracking.end(
+                viewports,
+                note ?: "traversal ended ($stopReason) before the target was proven",
+                unreadable = unreadable,
+            )
+        }
         if (rows.isEmpty() && note == null) {
             note = "no wall rows readable in $viewports viewport(s); " +
                 if (bottom) {
@@ -857,7 +930,7 @@ class AutoWallsScanner(
                 note ?: "scan incomplete: the bottom was not proven"
             }
         )
-        return report
+        return report.copy(target = targetReport)
     }
 
     /**

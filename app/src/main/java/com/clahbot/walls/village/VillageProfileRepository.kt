@@ -2,6 +2,7 @@ package com.clahbot.walls.village
 
 import com.clahbot.walls.AutoWallsRepository
 import com.clahbot.walls.AutoWallsScanReport
+import com.clahbot.walls.TargetFollowReport
 import com.clahbot.walls.WallSelectionConfig
 import com.clahbot.walls.WallTriggerConfig
 import com.google.gson.Gson
@@ -758,6 +759,57 @@ class VillageProfileRepository internal constructor(
      * persisted or superseded report cannot pass the session and freshness
      * checks in [publishScan].
      */
+    /**
+     * Pins one wall level as the explicit target for the next read-only scan.
+     * Only a level the imported inventory still holds is accepted; the count
+     * defaults to the expected remaining pieces. This never touches progress,
+     * history or the imported JSON, and it authorizes no tap.
+     */
+    suspend fun setExplicitTarget(
+        level: Int,
+        count: Int? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _state.value
+            val profile = current.profiles.firstOrNull { it.tag == current.activeTag }
+                ?: return@withLock false
+            if (level <= 0) return@withLock false
+            val expected = WallInventoryMath
+                .expectedAfterVerified(profile.village, profile.progress)
+                .counts[level] ?: return@withLock false
+            _state.value = current.copy(
+                runtime = current.runtime.copy(
+                    explicitTarget = ExplicitTarget(
+                        level = level,
+                        count = (count ?: expected).coerceAtLeast(0),
+                        selectedAtMillis = nowMillis,
+                    ),
+                    targetFollow = null,
+                    reacquisition = null,
+                    updatedAtMillis = nowMillis,
+                )
+            )
+            true
+        }
+    }
+
+    /** Removes the explicit target; the next scan is a priority scan again. */
+    suspend fun clearExplicitTarget(
+        nowMillis: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            _state.value = _state.value.copy(
+                runtime = _state.value.runtime.copy(
+                    explicitTarget = null,
+                    targetFollow = null,
+                    reacquisition = null,
+                    updatedAtMillis = nowMillis,
+                )
+            )
+        }
+    }
+
     suspend fun beginLiveScanSession(
         nowMillis: Long = System.currentTimeMillis(),
     ): VillageLiveScanSession = withContext(Dispatchers.IO) {
@@ -773,6 +825,9 @@ class VillageProfileRepository internal constructor(
                 runtime = VillagePlannerRuntime(
                     liveScanSession = session,
                     sessionSpend = UpgradeSessionSpendLedger(session.id),
+                    // A target pinned before scanning survives the session start;
+                    // everything derived from the previous scan does not.
+                    explicitTarget = _state.value.runtime.explicitTarget,
                 )
             )
             recomputeRuntimeLocked(nowMillis)
@@ -857,6 +912,7 @@ class VillageProfileRepository internal constructor(
                         report = report,
                         selection = selection,
                     ),
+                    targetFollow = report.target,
                 )
             )
             recomputeRuntimeLocked(nowMillis)
@@ -873,6 +929,7 @@ class VillageProfileRepository internal constructor(
                     reconciliation = null,
                     plan = null,
                     authorization = null,
+                    targetFollow = null,
                     reacquisition = null,
                     lastRefusal = null,
                     updatedAtMillis = System.currentTimeMillis(),
@@ -896,6 +953,8 @@ class VillageProfileRepository internal constructor(
     suspend fun publishReacquisition(
         session: VillageLiveScanSession,
         result: ReacquisitionResult,
+        target: TargetDescriptor? = null,
+        follow: TargetFollowReport? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -924,6 +983,10 @@ class VillageProfileRepository internal constructor(
                     },
                     detail = result.detail,
                     blockers = result.blockers,
+                    mode = target?.mode ?: follow?.mode,
+                    discovery = follow?.status,
+                    stoppedEarly = follow?.stoppedEarly == true,
+                    viewport = follow?.viewport?.takeIf { it > 0 },
                     tapped = false,
                 )
                 is ReacquisitionResult.Aborted -> ReacquisitionDiagnostic(
@@ -933,13 +996,17 @@ class VillageProfileRepository internal constructor(
                     atMillis = nowMillis,
                     acquired = false,
                     ready = false,
-                    level = head?.level,
-                    rowId = head?.sourceCandidateId,
-                    rowCount = head?.sourceCount,
-                    price = head?.price,
-                    currency = head?.currency,
+                    level = target?.level ?: head?.level,
+                    rowId = target?.sourceRowId ?: head?.sourceCandidateId,
+                    rowCount = target?.count ?: head?.sourceCount,
+                    price = target?.price ?: head?.price,
+                    currency = target?.currency ?: head?.currency,
                     detail = "target not re-acquired: ${result.reason}",
                     refusal = result.reason,
+                    mode = target?.mode ?: follow?.mode,
+                    discovery = follow?.status,
+                    stoppedEarly = follow?.stoppedEarly == true,
+                    viewport = follow?.viewport?.takeIf { it > 0 },
                     tapped = false,
                 )
             }
@@ -1074,7 +1141,16 @@ class VillageProfileRepository internal constructor(
             scanId = scan?.scanId ?: 0L,
             sessionId = liveScanSessionId,
             preferredLevels = profile.priorityOrder,
-        )
+        ).let { base ->
+            if (scan?.target != null && !scan.bottomReached) {
+                base.copy(
+                    notes = base.notes + "target-following stopped before the bottom; this priority " +
+                        "plan is a local view, not a globally verified choice"
+                )
+            } else {
+                base
+            }
+        }
         val reconciliation = scan?.let {
             WallReconciliation.reconcile(
                 village = profile.village,
