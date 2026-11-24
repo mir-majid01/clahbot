@@ -89,7 +89,13 @@
                         android:text="Macros"
                         android:textColor="#FFFFFF"
                         android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textStyle="bold"
+                        android:autoSizeTextType="uniform"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeMaxTextSize="11sp"
+                        android:autoSizeStepGranularity="1sp"
+                        android:includeFontPadding="false"
+                        android:maxLines="1" />
 
                     <TextView
                         android:id="@+id/btnPageStats"
@@ -103,7 +109,13 @@
                         android:text="Stats"
                         android:textColor="#9FB0CF"
                         android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textStyle="bold"
+                        android:autoSizeTextType="uniform"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeMaxTextSize="11sp"
+                        android:autoSizeStepGranularity="1sp"
+                        android:includeFontPadding="false"
+                        android:maxLines="1" />
 
                     <TextView
                         android:id="@+id/btnPageWalls"
@@ -118,7 +130,13 @@
                         android:text="Walls"
                         android:textColor="#9FB0CF"
                         android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textStyle="bold"
+                        android:autoSizeTextType="uniform"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeMaxTextSize="11sp"
+                        android:autoSizeStepGranularity="1sp"
+                        android:includeFontPadding="false"
+                        android:maxLines="1" />
                 </LinearLayout>
             </FrameLayout>
 
@@ -1194,7 +1212,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
-                    android:text="Scan reads the screen you are on. Run now opens Build → Walls first."
+                    android:text="Scan reads the screen you are on. Run now opens Build and scans only after it has proven the Wall list is on screen."
                     android:textColor="#6F83A6"
                     android:textSize="8.5sp" />
 

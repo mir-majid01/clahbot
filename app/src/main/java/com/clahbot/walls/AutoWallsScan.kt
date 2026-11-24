@@ -370,6 +370,33 @@ object AutoWallsScan {
     }
 
     /** The game was not on screen, so nothing was captured or selected. */
+    /**
+     * Refusal for a readable list that is provably NOT the wall list
+     * (Round 4.1). Nothing was traversed and nothing was concluded: the report
+     * keeps zero viewports, no bottom and no candidates, so a wrong menu can
+     * never be presented as an empty village.
+     */
+    fun wrongScreen(
+        foregroundPackage: String?,
+        config: AutoWallsConfig,
+        at: Long = System.currentTimeMillis(),
+        detail: String,
+        frame: WallFrame? = null,
+        builderBaseline: BuilderBaseline? = null
+    ): AutoWallsScanReport = listNotDetected(
+        foregroundPackage = foregroundPackage,
+        config = config,
+        at = at,
+        detail = detail,
+        frame = frame,
+        builderBaseline = builderBaseline
+    ).copy(
+        viewports = 0,
+        bottomReached = false,
+        scanNote = detail,
+        outcome = ScanOutcome.BOTTOM_UNCONFIRMED
+    )
+
     fun refused(
         foregroundPackage: String?,
         config: AutoWallsConfig,

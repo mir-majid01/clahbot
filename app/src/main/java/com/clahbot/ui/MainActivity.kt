@@ -217,11 +217,19 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun readPlannerRequest(intent: Intent?): PlannerRequest? {
-        val action = intent?.getStringExtra(EXTRA_PLANNER_ACTION) ?: return null
-        val route = PlannerRoutes.resolve(action, intent.getStringExtra(EXTRA_PLANNER_TAG))
+        if (intent == null) return null
+        // Whichever extra the controller sent, PlannerRoutes decides what it
+        // means. A bare "open the planner" request (the Village entry) now
+        // produces a request instead of being dropped, so the dashboard lands
+        // on the planner card rather than the top of the page.
+        val route = PlannerRoutes.routeForIntent(
+            openPlanner = intent.getBooleanExtra(EXTRA_OPEN_PLANNER, false),
+            action = intent.getStringExtra(EXTRA_PLANNER_ACTION),
+            tag = intent.getStringExtra(EXTRA_PLANNER_TAG),
+        )
         if (route !is PlannerRoutes.Result.Open) return null
         return PlannerRequest(
-            action = route.action,
+            action = route.action.takeIf { it != PlannerRoutes.OPEN },
             tag = route.tag,
             id = System.nanoTime(),
         )
@@ -779,7 +787,7 @@ fun DashboardScreen(
     // setup, rules, triggers, activity and Auto Walls). A controller request
     // must land on it instead of silently running off-screen.
     LaunchedEffect(plannerRequestId) {
-        if (plannerAction != null) dashboardListState.animateScrollToItem(8)
+        if (plannerRequestId != 0L) dashboardListState.animateScrollToItem(8)
     }
     if (showHistory) {
         HistoryScreen(

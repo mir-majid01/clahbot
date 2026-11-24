@@ -908,11 +908,7 @@ class FloatingMenuService : Service() {
                 "This leaves Clash of Clans. Your game stays open in the background.",
                 "Open app"
             ) {
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        .putExtra(MainActivity.EXTRA_OPEN_PLANNER, true)
-                )
+                startActivity(plannerIntent())
             }
         }
         // Village profile: Verify stays a first-class button; every other
@@ -1221,6 +1217,21 @@ class FloatingMenuService : Service() {
             if (config.enabled) 1f else 0.55f
     }
 
+    /**
+     * The ONE builder for a Village Planner intent, shared by the Village
+     * entry and by every profile action, so the controller cannot grow two
+     * conflicting navigation implementations. [action] null opens the planner
+     * itself; a named action opens that action inside it.
+     */
+    private fun plannerIntent(action: String? = null, tag: String? = null): Intent =
+        Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_PLANNER, true)
+            .apply {
+                if (action != null) putExtra(MainActivity.EXTRA_PLANNER_ACTION, action)
+                if (tag != null) putExtra(MainActivity.EXTRA_PLANNER_TAG, tag)
+            }
+
     /** Opens the dashboard planner with one explicit action for the current profile. */
     private fun openPlannerAction(action: String, tag: String? = null, confirm: Boolean = false) {
         val route = when (val resolved = PlannerRoutes.resolve(action, tag)) {
@@ -1232,11 +1243,7 @@ class FloatingMenuService : Service() {
             }
             is PlannerRoutes.Result.Open -> resolved
         }
-        val intent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(MainActivity.EXTRA_OPEN_PLANNER, true)
-            .putExtra(MainActivity.EXTRA_PLANNER_ACTION, route.action)
-        if (route.tag != null) intent.putExtra(MainActivity.EXTRA_PLANNER_TAG, route.tag)
+        val intent = plannerIntent(route.action, route.tag)
         if (confirm) {
             showOpenAppConfirm(
                 "Open Village Planner?",

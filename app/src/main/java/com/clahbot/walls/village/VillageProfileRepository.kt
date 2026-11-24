@@ -10,10 +10,14 @@ import com.google.gson.GsonBuilder
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,6 +51,19 @@ import kotlinx.coroutines.withContext
 class VillageProfileRepository internal constructor(
     private val dir: File,
     private val reservesProvider: () -> WallTriggerConfig = { WallTriggerConfig() },
+    /**
+     * When true the persisted profiles are loaded on [Dispatchers.IO] instead
+     * of inside the constructor.
+     *
+     * Production always defers: [get] is called from composition / service
+     * setup on the main thread, and this file can hold several multi-megabyte
+     * verbatim exports plus history. Reading and Gson-parsing it there blocked
+     * the main thread long enough for Android to show "AutoClash has stopped
+     * responding" when the Planner was opened. Tests and explicit callers keep
+     * the synchronous constructor so a freshly built repository is usable
+     * immediately.
+     */
+    private val deferInitialLoad: Boolean = false,
 ) {
 
     // --- stored shape --------------------------------------------------------------
@@ -139,6 +156,7 @@ class VillageProfileRepository internal constructor(
                 val created = VillageProfileRepository(
                     context.filesDir,
                     reservesProvider = { AutoWallsRepository(context).loadTrigger().config },
+                    deferInitialLoad = true,
                 )
                 shared = created
                 return created
@@ -177,6 +195,12 @@ class VillageProfileRepository internal constructor(
         val activeTag: String? = null,
         val verification: ProfileVerification = ProfileVerification(activeTag = null),
         val runtime: VillagePlannerRuntime = VillagePlannerRuntime(),
+        /**
+         * True while a deferred initial load is still reading this file. The
+         * UI shows a loading state instead of "no profile imported", which is
+         * a different fact.
+         */
+        val loading: Boolean = false,
     )
 
     sealed interface ImportResult {
@@ -225,12 +249,56 @@ class VillageProfileRepository internal constructor(
     val state: StateFlow<State> = _state.asStateFlow()
     private val persistedEventIds: MutableSet<String> = mutableSetOf()
 
+    /** Loads the profile file off the caller's thread when construction defers. */
+    private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var initialLoadJob: Job? = null
+
+    /** True once this instance has read the file under [mutex] at least once. */
+    @Volatile
+    private var loadedFromDisk: Boolean = false
+
     init {
-        // Small-file synchronous read on first construction so the UI sees
-        // persisted profiles immediately; later changes flow through the mutex.
-        runCatching {
-            reloadStateLocked(resetVerification = true, restorePersistedVerification = true)
+        if (deferInitialLoad) {
+            // Publish the loading state before returning, so the first
+            // composition renders "loading" rather than an empty planner.
+            _state.value = _state.value.copy(loading = true)
+            initialLoadJob = loadScope.launch {
+                mutex.withLock {
+                    if (!loadedFromDisk) {
+                        runCatching {
+                            reloadStateLocked(
+                                resetVerification = true,
+                                restorePersistedVerification = true,
+                            )
+                        }.onFailure { error ->
+                            _state.value = _state.value.copy(loading = false)
+                            lastLoadError = error.message ?: error.javaClass.simpleName
+                        }
+                    }
+                }
+            }
+        } else {
+            // Synchronous read for tests and explicit callers: the UI sees the
+            // persisted profiles immediately; later changes flow through the mutex.
+            runCatching {
+                reloadStateLocked(resetVerification = true, restorePersistedVerification = true)
+            }
         }
+    }
+
+    /** Last deferred-load failure, or null. Never cleared implicitly. */
+    @Volatile
+    var lastLoadError: String? = null
+        private set
+
+    /**
+     * Waits for a deferred initial load. No-op when the repository loaded in
+     * its constructor. Safe to call repeatedly and from any coroutine.
+     */
+    suspend fun awaitInitialLoad() {
+        initialLoadJob?.join()
     }
 
     // --- import --------------------------------------------------------------------
@@ -1110,7 +1178,9 @@ class VillageProfileRepository internal constructor(
             activeTag = file.activeTag,
             verification = verification,
             runtime = if (resetRuntime) VillagePlannerRuntime() else previous.runtime,
+            loading = false,
         )
+        loadedFromDisk = true
         recomputeRuntimeLocked(System.currentTimeMillis())
     }
 

@@ -285,8 +285,13 @@ fun AcVillagePlannerSection(
     // Controller / notification entry point. The request id changes per intent,
     // so the same action can be requested twice in one activity session.
     LaunchedEffect(plannerRequestId, plannerAction) {
-        val action = plannerAction ?: return@LaunchedEffect
+        // A bare "open the planner" request (the controller's Village entry)
+        // carries no action: it expands the section and stops there. Previously
+        // such a request was dropped, so the button opened the dashboard at the
+        // top instead of the planner.
+        if (plannerRequestId == 0L) return@LaunchedEffect
         expanded = true
+        val action = plannerAction ?: return@LaunchedEffect
         when (action) {
             "verify" -> startVerification()
             "import" -> showPasteDialog = true
@@ -495,6 +500,24 @@ fun AcVillagePlannerSection(
         if (!expanded) return@AcSurface
 
         Spacer(Modifier.height(10.dp))
+
+        // The file is read off the main thread now; until it lands, say so
+        // instead of claiming there is no profile.
+        if (state.loading) {
+            Text(
+                "Loading village profiles…",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(Ds.TEXT),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Saved planner data is being read in the background; this screen stays responsive.",
+                fontSize = 11.sp,
+                color = Color(Ds.MUTED),
+            )
+            return@AcSurface
+        }
 
         if (state.profiles.isEmpty()) {
             AcEmptyState(

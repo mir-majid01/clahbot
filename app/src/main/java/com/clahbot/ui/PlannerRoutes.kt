@@ -22,6 +22,13 @@ object PlannerRoutes {
     const val IMPORT = "import"
     const val VERIFY = "verify"
 
+    /**
+     * Pseudo-action: "open the planner, nothing else". The controller's Village
+     * entry sends this, and the dashboard maps it back to "no action" while
+     * still scrolling to the planner card.
+     */
+    const val OPEN = "open"
+
     /** Actions the dashboard implements, in menu order. */
     private val ACTIONS: Map<String, Boolean> = linkedMapOf(
         SWITCH to true,
@@ -51,6 +58,22 @@ object PlannerRoutes {
             Result.Refused("$action needs a selected profile")
         requiresProfile(action) -> Result.Open(action, tag)
         else -> Result.Open(action, null)
+    }
+
+    /**
+     * Resolves what a controller intent asks for.
+     *
+     * `openPlanner` is the bare "open the planner" extra; `action`/`tag` carry
+     * a specific request. Returns null when the intent asks for nothing.
+     *
+     * This is the single place the navigation contract lives, so the extra the
+     * controller sends and the destination the dashboard opens cannot drift
+     * apart (Round 4.1: the extra was sent but never read, so Village only
+     * re-opened the dashboard at the top).
+     */
+    fun routeForIntent(openPlanner: Boolean, action: String?, tag: String?): Result? = when {
+        action == null -> if (openPlanner) Result.Open(OPEN, null) else null
+        else -> resolve(action, tag)
     }
 
     sealed interface Result {

@@ -207,11 +207,11 @@ class AutoWallsScannerTest {
     // ---- tests -------------------------------------------------------------
 
     @Test
-    fun `a wall-free top still scrolls towards the real bottom`() {
-        // Defect: the old rule stopped at the first viewport when no wall row was
-        // found, so a list that starts with suggested upgrades never reached the
-        // walls further down. The bottom is now proven by two consecutive
-        // scrolls that leave the list signature unchanged.
+    fun `a wall-free menu is refused instead of scanned to its bottom`() {
+        // Round 4.1 defect: a menu that lists traps, buildings and heroes was
+        // scrolled to its bottom and reported as a wall scan with zero rows.
+        // Without a single strict wall row the screen is not the Wall list, so
+        // the scan now refuses before the first swipe.
         val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         val middle = frame(listOf(line("Spring Trap 850 000", 200, 300, 600, 340)))
         val device = FakeDevice(top, middle, middle, middle)
@@ -219,23 +219,19 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals(3, device.scrolls)
-        // Two POSITIONS: the wall-free top and the scrolled viewport. The two
-        // final swipes clamped at the same position and add no viewport.
-        assertEquals(2, report.viewports)
-        assertTrue("the real bottom must be reached", report.bottomReached)
+        assertEquals("a wrong menu is never scrolled", 0, device.scrolls)
+        assertEquals(0, report.viewports)
+        assertFalse("a wrong menu has no bottom", report.bottomReached)
         assertTrue(report.candidates.isEmpty())
-        assertNotNull(report.scanNote)
-        assertTrue(report.scanNote!!.contains("no wall rows readable"))
-        assertTrue(report.scanNote!!.contains("scrolled to its bottom"))
-        assertEquals(listOf(3), device.scrollBackCalls)
+        assertNotNull(report.reason)
+        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertEquals(0, device.scrollBackCalls.size)
     }
 
     @Test
-    fun `a single viewport without wall rows keeps scanning instead of stopping`() {
-        // Header is on screen but the visible section has no wall rows at all.
-        // The scan must still try to scroll: a wall-free section is not the
-        // bottom.
+    fun `a single viewport without wall rows is refused, not scrolled`() {
+        // The panel is structurally open but holds no wall row: identity is
+        // unproven, so no swipe is sent and nothing is concluded.
         val device = FakeDevice(
             frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         )
@@ -243,13 +239,13 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals(1, device.scrolls)
-        assertEquals(1, report.viewports)
+        assertEquals(0, device.scrolls)
+        assertEquals(0, report.viewports)
         assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
-        assertNotNull(report.scanNote)
-        assertTrue(report.scanNote!!.contains("screen capture failed after scrolling"))
-        assertEquals(listOf(1), device.scrollBackCalls)
+        assertNotNull(report.reason)
+        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertEquals(0, device.scrollBackCalls.size)
     }
 
     /** A frame where the list header failed to read (the 10:52:55 failure). */
@@ -278,7 +274,9 @@ class AutoWallsScannerTest {
         val device = FakeDevice(
             frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340))),
             frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340))),
-            frame(emptyList())
+            // Round 4.1: the third frame must hold a wall row, because the scan
+            // may only start on a positively identified Wall list.
+            frame(wallRow(17, 317, "2 500 000", 300))
         )
         val logs = mutableListOf<String>()
 
@@ -289,7 +287,13 @@ class AutoWallsScannerTest {
         // section had no wall rows, look further down" attempt.
         assertEquals(1, device.scrolls)
         assertEquals(1, report.viewports)
-        assertEquals("no wall rows found on this frame", report.reason)
+        // The identified frame carries a wall row whose price/currency did not
+        // read, so nothing is eligible; the scan still ran (it was not refused).
+        assertTrue(report.candidates.isNotEmpty())
+        assertTrue(
+            "the reason must explain the empty selection: " + report.reason,
+            report.reason!!.contains("none pass Pay with")
+        )
         assertTrue(report.scanNote!!.contains("capture failed"))
         assertEquals(listOf(1), device.scrollBackCalls)
     }
@@ -670,11 +674,12 @@ class AutoWallsScannerTest {
 
     @Test
     fun `a header miss after a scroll that did not move the list is a stop not an abort`() {
-        // Round 3.3 recording: the first viewport held no wall row, the list
-        // was already at its bottom (the scroll did not move it) and the next
-        // header read missed. The old note called this "the header
-        // disappeared" although nothing was ever traversed; it must now be an
-        // OCR-miss safety stop.
+        // Round 3.3 recording: a header miss on a list that never moved must be
+        // a stop, not a "screen changed" abort. Round 4.1 tightened the entry
+        // further: a screen with no wall row at all is not a Wall list, so the
+        // refusal happens BEFORE the first swipe and no contradictory note can
+        // be produced. The mid-scan phase transition is covered by
+        // `a genuine screen transition mid-scan names the phase in its note`.
         val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         val afterScroll = frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         val device = FakeDevice(top, afterScroll)
@@ -682,24 +687,18 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals(1, device.scrolls)
-        // No movement demonstrated: one position, not two captures.
-        assertEquals(1, report.viewports)
+        assertEquals("a wall-free screen is never swiped", 0, device.scrolls)
+        assertEquals(0, report.viewports)
         assertFalse(report.bottomReached)
-        assertNotNull(report.scanNote)
         assertTrue(
-            "the note must say no traversal was demonstrated: " + report.scanNote,
-            report.scanNote!!.contains("no list traversal demonstrated")
+            "the refusal must name the screen: " + report.reason,
+            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
         )
         assertTrue(
-            "a scroll that never moved the list is not a screen change: " + report.scanNote,
-            !report.scanNote!!.contains("header disappeared")
+            "a wall-free screen is not a navigation: " + report.reason,
+            !report.reason!!.contains("header disappeared")
         )
-        assertTrue(
-            "the phase transition to unreadable must be logged: " + logs,
-            logs.any { it.contains("phase BUILDINGS_HEROES_MENU -> WALL_LIST_UNREADABLE") }
-        )
-        assertEquals(listOf(1), device.scrollBackCalls)
+        assertEquals(0, device.scrollBackCalls.size)
     }
 
     @Test
@@ -1029,15 +1028,14 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertTrue(report.bottomReached)
+        // Without a wall row on the entry frame the scan refuses the screen
+        // outright; it never swipes and never claims a wall-less bottom.
+        assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
+        assertEquals(0, device.scrolls)
         assertTrue(
-            "the note must refuse to claim an empty list: " + report.scanNote,
-            report.scanNote!!.contains("never moved")
-        )
-        assertTrue(
-            "the note must point at the swipe: " + report.scanNote,
-            report.scanNote!!.contains("scroll swipe reaches the list panel")
+            "the refusal must name the screen: " + report.reason,
+            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
         )
     }
 
@@ -1286,11 +1284,13 @@ class AutoWallsScannerTest {
 
     @Test
     fun `a validated builder reading survives a later unreadable scan`() {
-        // First scan: the bottom strip is readable (`0/6`, regular face).
+        // First scan: a real wall list with a readable bottom strip (`0/6`,
+        // regular face). The wall row is what proves the screen under Round
+        // 4.1's identity gate.
         val builderLines = listOf(
             line("Home village", 100, 200, 500, 240),
             OcrLine("0/6", OcrBox(600, 2200, 700, 2260), emptyList())
-        )
+        ) + wallRow(17, 317, "2 500 000", 300)
         val firstDevice = FakeDevice(frame(builderLines, face = BuilderFaceKind.REGULAR))
         val firstLogs = mutableListOf<String>()
 
@@ -1308,13 +1308,16 @@ class AutoWallsScannerTest {
 
         val second = runBlocking { scanner(secondDevice, secondLogs).scan() }
 
+        // Round 4.1: the wall-free frame is refused before any traversal, but
+        // the refusal report must still carry the retained builder evidence and
+        // must say why it refused.
         assertEquals(WallBuilderState.EVIDENCE_RETAINED, second.builderEvidence)
         assertEquals(0, second.builderFree)
         assertEquals(6, second.builderTotal)
         assertTrue("the retained reading carries its age", second.builderAge.isNotEmpty())
         assertTrue(
-            "the log must say the reading was retained: " + secondLogs,
-            secondLogs.any { it.contains("builders state evidence=retained") }
+            "the refusal must be logged: " + secondLogs,
+            secondLogs.any { it.contains(WallListVerifier.WRONG_SCREEN) }
         )
     }
 
@@ -1421,7 +1424,7 @@ class AutoWallsScannerTest {
     }
 
     @Test
-    fun `outcome is verified empty when the bottom is proven with zero rows`() {
+    fun `a wrong menu leaves the outcome unconfirmed, never a verified empty list`() {
         val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         val middle = frame(listOf(line("Spring Trap 850 000", 200, 300, 600, 340)))
         val device = FakeDevice(top, middle, middle, middle)
@@ -1429,9 +1432,10 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals(ScanOutcome.VERIFIED_EMPTY, report.outcome)
-        assertTrue(report.bottomReached)
+        assertEquals(ScanOutcome.BOTTOM_UNCONFIRMED, report.outcome)
+        assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
+        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
     }
 
     @Test

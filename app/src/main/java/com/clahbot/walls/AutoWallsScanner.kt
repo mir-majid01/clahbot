@@ -267,16 +267,53 @@ class AutoWallsScanner(
                                 builderBaseline = previousBuilder
                             )
                         } else {
-                            emit(
-                                RunNowPhase.SCANNING_LIST,
-                                if (menu.headerDetected) {
-                                    "menu confirmed by header"
-                                } else {
-                                    "menu visually confirmed without a header read " +
-                                        "(${menu.evidence.describe()})"
-                                }
+                            // SCREEN IDENTITY (Round 4.1): an open list panel is
+                            // not necessarily the WALL list. The build menu that
+                            // lists traps, buildings and heroes satisfies every
+                            // structural signal the menu check uses, so it was
+                            // scrolled to its bottom and reported as a wall scan
+                            // with zero rows. Only a strict `Wall x N` row proves
+                            // the Wall screen (no building, trap or hero name can
+                            // produce one); without it the scan refuses before a
+                            // single swipe.
+                            val identity = WallListVerifier.verify(
+                                frame.lines, frame.width, frame.height
                             )
-                            scanList(frame, config, previousBuilder, target)
+                            if (!identity.confirmed) {
+                                val reason = WallListVerifier.WRONG_SCREEN +
+                                    ": the open menu is not the Wall list (" +
+                                    identity.detail + "); no traversal was attempted " +
+                                    "and the bottom was not checked"
+                                log(
+                                    "auto-walls-2.0 WRONG_SCREEN ${identity.detail} " +
+                                        "evidence=[${menu.evidence.describe()}] " +
+                                        "band=${menu.headerDetail}"
+                                )
+                                emit(RunNowPhase.ABORTED, reason)
+                                AutoWallsScan.wrongScreen(
+                                    foregroundPackage,
+                                    config,
+                                    now(),
+                                    reason,
+                                    frame = frame,
+                                    builderBaseline = previousBuilder
+                                )
+                            } else {
+                                log(
+                                    "auto-walls-2.0 wall list confirmed " +
+                                        "rows=${identity.wallRows} (${identity.detail})"
+                                )
+                                emit(
+                                    RunNowPhase.SCANNING_LIST,
+                                    if (menu.headerDetected) {
+                                        "menu confirmed by header and a wall row"
+                                    } else {
+                                        "menu confirmed by a wall row without a header read " +
+                                            "(${menu.evidence.describe()})"
+                                    }
+                                )
+                                scanList(frame, config, previousBuilder, target)
+                            }
                         }
                     }
                 }
