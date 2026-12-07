@@ -143,7 +143,77 @@ class BuilderFaceSearchTest {
     }
 
     @Test
+    fun `intermediate portrait scales between 1_15x and 3_0x classify a 2400x1080 builder badge`() {
+        val base = load("builder-normal")
+        val factor = 4.2f
+        val upW = (base.width * factor).toInt()
+        val upH = (base.height * factor).toInt()
+        val upPixels = IntArray(upW * upH)
+        for (y in 0 until upH) {
+            val sy = ((y / factor).toInt()).coerceIn(0, base.height - 1)
+            for (x in 0 until upW) {
+                val sx = ((x / factor).toInt()).coerceIn(0, base.width - 1)
+                upPixels[y * upW + x] = base.pixels[sy * base.width + sx]
+            }
+        }
+        // Padded OCR badgeHeight=38 -> baseSide=49, so the ~110px icon sits in the old 56..147px dead zone.
+        val hit = BuilderFaceSearch.search(
+            pixels = upPixels,
+            width = upW,
+            height = upH,
+            badgeCentreX = (55 * factor).toInt(),
+            badgeTop = (55 * factor).toInt(),
+            badgeHeight = 38,
+            badgeLabel = "slot-0-of-5"
+        )
+
+        assertNotNull(hit)
+        assertEquals("hit=${hit?.scores?.format()} ${hit?.geometry}", BuilderFaceKind.REGULAR, hit!!.kind)
+    }
+
+    @Test
     fun `a truncated buffer is not read`() {
         assertNull(BuilderFaceSearch.search(IntArray(10), 40, 40, 20, 20, 20))
+    }
+
+    @Test
+    fun `strip pill button icon sitting in a grey capsule above the badge at 2400x1080 is classified`() {
+        // Reproduce a 2400x1080 list-strip builder button: 39px regular face icon centered
+        // ~24px above a 20px-tall `0/5` badge inside a rounded pill capsule.
+        val base = load("builder-normal")
+        val faceSize = 39
+        val outW = 140
+        val outH = 140
+        val canvas = IntArray(outW * outH) { 0xFF332A24.toInt() } // dark brown panel
+        // Draw pill capsule around badge digits at bottom
+        for (y in 84..122) {
+            for (x in 22..118) canvas[y * outW + x] = 0xFF776A60.toInt()
+        }
+        // Place the real regular builder icon centered at x=70, y=31..70 (24px above badgeTop=94)
+        val srcLeft = 55 - 15
+        val srcTop = 55 - 30
+        val srcSide = 30
+        val iconLeft = 70 - faceSize / 2
+        val iconTop = 94 - 24 - faceSize
+        for (dy in 0 until faceSize) {
+            val sy = (srcTop + (dy * srcSide) / faceSize).coerceIn(0, base.height - 1)
+            for (dx in 0 until faceSize) {
+                val sx = (srcLeft + (dx * srcSide) / faceSize).coerceIn(0, base.width - 1)
+                canvas[(iconTop + dy) * outW + (iconLeft + dx)] = base.pixels[sy * base.width + sx]
+            }
+        }
+
+        val hit = BuilderFaceSearch.search(
+            pixels = canvas,
+            width = outW,
+            height = outH,
+            badgeCentreX = 70,
+            badgeTop = 94,
+            badgeHeight = 20,
+            badgeLabel = "0/5-pill",
+        )
+
+        assertNotNull(hit)
+        assertEquals("diag=${hit?.scores?.format()} ${hit?.geometry}", BuilderFaceKind.REGULAR, hit!!.kind)
     }
 }

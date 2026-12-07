@@ -584,4 +584,55 @@ class BuilderDetectionTest {
             BuilderDetection.panelLine(true, 2, 5, null, goblinOffer = false, goblinKnown = true)
         )
     }
+
+    @Test
+    fun `strip-scoped normalization reads O-5 and 0-S while ignoring 0-1 helper slots`() {
+        val noisyZeroFive = BuilderDetection.detect(
+            listOf(
+                boxedLine("O/5", 1730, 1012, 1775, 1032),
+                boxedLine("0/1", 1900, 1012, 1940, 1032),
+                boxedLine("0/1", 2220, 1012, 2260, 1032)
+            ),
+            2400,
+            1080,
+            regularFace
+        )
+        assertEquals(BuilderDetection.Status.NONE_AVAILABLE, noisyZeroFive.status)
+        assertEquals(0, noisyZeroFive.freeBuilders)
+        assertEquals(5, noisyZeroFive.totalBuilders)
+        assertEquals(5, noisyZeroFive.busyBuilders)
+
+        // Merged line with O/S builder and 0/1 lab still picks O/S (0/5).
+        val mergedNoisy = BuilderDetection.detect(
+            listOf(boxedLine("O/S 0/1", 1730, 1012, 1940, 1032)),
+            2400,
+            1080,
+            regularFace
+        )
+        assertEquals(0, mergedNoisy.freeBuilders)
+        assertEquals(5, mergedNoisy.totalBuilders)
+
+        // Helper 0/1 alone must trigger regular reread and never impersonate regular or goblin builders.
+        val labPetOnly = listOf(
+            boxedLine("0/1", 1900, 1012, 1940, 1032),
+            boxedLine("0/1", 2220, 1012, 2260, 1032)
+        )
+        assertFalse(BuilderDetection.hasRegularStripFraction(labPetOnly, 2400, 1080))
+        val onlyHelpersRegular = BuilderDetection.detect(labPetOnly, 2400, 1080, regularFace)
+        assertEquals(BuilderDetection.Status.UNCERTAIN, onlyHelpersRegular.status)
+        assertNull(onlyHelpersRegular.freeBuilders)
+
+        val onlyHelpersGoblin = BuilderDetection.detect(labPetOnly, 2400, 1080, goblinFace)
+        assertEquals(BuilderDetection.Status.UNCERTAIN, onlyHelpersGoblin.status)
+        assertFalse(onlyHelpersGoblin.goblinBuilderOffer)
+        assertFalse(onlyHelpersGoblin.goblinOfferKnown)
+
+        assertTrue(
+            BuilderDetection.hasRegularStripFraction(
+                listOf(boxedLine("0/S", 1730, 1012, 1775, 1032)),
+                2400,
+                1080
+            )
+        )
+    }
 }

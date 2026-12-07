@@ -135,10 +135,15 @@ class WallScreenGateTest {
             return true
         }
 
+        val scrollBackCalls = mutableListOf<Int>()
+
         override suspend fun scrollBack(
             steps: Int,
             panel: WallListTraversal.WallListPanel?,
-        ): Int = steps
+        ): Int {
+            scrollBackCalls += steps
+            return steps
+        }
 
         override suspend fun wait(ms: Long) = Unit
 
@@ -155,28 +160,40 @@ class WallScreenGateTest {
     )
 
     @Test
-    fun `run now refuses the buildings menu instead of scanning it`() = runBlocking {
+    fun `run now traverses a buildings menu and refuses when it has no Wall entry`() = runBlocking {
+        // Round 4.2: the Build menu is not refused on its entry frame any more
+        // (the Wall entry can be below the fold). Discovery gets a bounded
+        // budget, proves the menu stopped moving, then refuses honestly and
+        // restores the menu. It never starts a traversal.
         val device = FakeDevice(homeFrame(), buildingsMenuFrame(), buildingsMenuFrame())
 
         val report = scanner(device).runNow()
 
         assertEquals("the Build menu is still opened once", 1, device.taps)
-        assertEquals("a wrong menu must never be swiped", 0, device.scrolls)
+        assertEquals(
+            "discovery scrolls until two proven no-movement swipes",
+            2,
+            device.scrolls
+        )
         assertFalse("a wrong menu has no bottom", report.bottomReached)
         assertEquals("no traversal, so no viewport", 0, report.viewports)
         assertTrue(report.candidates.isEmpty())
         assertNotNull(report.reason)
         assertTrue(
-            "the refusal must name itself: " + report.reason,
-            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
+            "the refusal must name the traversed menu: " + report.reason,
+            report.reason!!.contains(WallListVerifier.WALL_ENTRY_NOT_FOUND)
         )
-        assertTrue(report.reason!!.contains("Cannon"))
+        assertTrue(
+            "the refusal must quote what the menu actually lists: " + report.reason,
+            report.reason!!.contains("Cannon")
+        )
         assertEquals(ScanOutcome.BOTTOM_UNCONFIRMED, report.outcome)
-        assertTrue(report.scanNote!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertTrue(report.scanNote!!.contains(WallListVerifier.WALL_ENTRY_NOT_FOUND))
+        assertEquals("the traversed menu is put back", listOf(2), device.scrollBackCalls)
     }
 
     @Test
-    fun `a manual scan of the buildings menu is refused without a swipe`() = runBlocking {
+    fun `a manual scan of the buildings menu reports open menu without WRONG_SCREEN or swipes`() = runBlocking {
         val device = FakeDevice(buildingsMenuFrame(), buildingsMenuFrame())
 
         val report = scanner(device).scan()
@@ -185,21 +202,72 @@ class WallScreenGateTest {
         assertEquals(0, device.taps)
         assertFalse(report.bottomReached)
         assertEquals(0, report.viewports)
-        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertFalse(
+            "open Buildings & Heroes menu must not be labeled WRONG_SCREEN: ${report.reason}",
+            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
+        )
+        assertTrue(report.reason!!.contains("Buildings & Heroes is open"))
+        assertTrue(report.reason!!.contains("Cannon"))
     }
 
     @Test
     fun `an empty wall list cannot be reported as an empty village`() = runBlocking {
         // Header readable, list provably "open", not a single wall row: the
-        // scan must refuse rather than conclude the village has no walls.
+        // scan must not scroll or claim the village has no walls.
         val device = FakeDevice(frame(listOf(header)))
 
         val report = scanner(device).scan()
 
         assertEquals(0, device.scrolls)
         assertFalse(report.bottomReached)
-        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertFalse(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertTrue(report.reason!!.contains("Buildings & Heroes is open"))
         assertTrue("zero rows are not an empty village", report.candidates.isEmpty())
+    }
+
+    @Test
+    fun `Build menu with walls outside viewport distinguishes manual Scan screen from Run now`() = runBlocking {
+        val wallMenu = wallListFrame()
+        val aboveOrBelowWalls = buildingsMenuFrame()
+
+        // Manual Scan screen on Build menu scrolled away from walls must NOT navigate/scroll
+        val manualDevice = FakeDevice(aboveOrBelowWalls)
+        val manualReport = scanner(manualDevice).scan()
+        assertEquals(0, manualDevice.scrolls)
+        assertEquals(0, manualDevice.taps)
+        assertTrue(manualReport.reason!!.contains("Buildings & Heroes is open"))
+        assertFalse(manualReport.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+
+        // Run now on the same open Build menu scrolls cleanly to locate the Wall row
+        val runNowDevice = FakeDevice(aboveOrBelowWalls, wallMenu, wallMenu, wallMenu).apply {
+            keepLastFrame = true
+        }
+        val runNowReport = scanner(runNowDevice).runNow()
+        assertTrue(runNowDevice.scrolls > 0)
+        assertTrue(runNowReport.bottomReached)
+        assertTrue(runNowReport.candidates.isNotEmpty())
+    }
+
+    @Test
+    fun `a genuine unrelated screen with a close control is reported as WRONG_SCREEN`() = runBlocking {
+        val unrelated = frame(
+            lines = listOf(
+                line("Pet Upgrades", 300, 200, 600, 250),
+                line("Mighty Yak", 700, 320, 920, 360),
+                line("Close", 930, 60, 1020, 110),
+            ),
+            state = GameState.UNKNOWN,
+        )
+        val device = FakeDevice(unrelated)
+
+        val report = scanner(device).scan()
+
+        assertEquals(0, device.scrolls)
+        assertEquals(0, report.viewports)
+        assertTrue(
+            "expected WRONG_SCREEN for unrelated menu, got: ${report.reason}",
+            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
+        )
     }
 
     @Test

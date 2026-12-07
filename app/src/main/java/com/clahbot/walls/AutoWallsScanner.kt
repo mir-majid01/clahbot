@@ -2,6 +2,7 @@ package com.clahbot.walls
 
 import com.clahbot.data.AppEventLog
 import com.clahbot.game.GameState
+import com.clahbot.game.ScreenBox
 import com.clahbot.game.WallScreenPhase
 import com.clahbot.gesture.ScanGate
 import com.clahbot.service.ClahAccessibilityService
@@ -95,6 +96,9 @@ class AutoWallsScanner(
 
     private suspend fun scanInternal(autoOpen: Boolean): AutoWallsScanReport {
         val config = repository.loadConfig()
+        // Round 4.4 Stage 6: the reserves feed the automatic currency choice.
+        // They are the user's own settings, not a screen reading.
+        val reserves = repository.loadTrigger().config
         val foregroundPackage = foreground()
         // Only the scanner scrolls while a scan runs; other automation holds
         // its gestures until the gate is released in finally.
@@ -151,15 +155,41 @@ class AutoWallsScanner(
 
                     // ---- Run now: decide the screen, open the panel if needed --
                     if (autoOpen && !menu.scanEnabled) {
-                        val entry = WallRunNow.entry(
+                        var entry = WallRunNow.entry(
                             menu,
                             frame.observation.state,
                             frame.observation.confidence
                         )
+                        var homeRetries = 0
+                        while (entry is WallRunNow.Entry.Abort &&
+                            frame.observation.state == GameState.HOME &&
+                            frame.observation.confidence < WallRunNow.MIN_STATE_CONFIDENCE &&
+                            homeRetries < HOME_RECAPTURES
+                        ) {
+                            homeRetries++
+                            log(
+                                "auto-walls-2.0 run home-retry=$homeRetries " +
+                                    "state=${frame.observation.state.name} " +
+                                    "conf=${"%.2f".format(Locale.US, frame.observation.confidence)}"
+                            )
+                            device.wait(HOME_RECAPTURE_WAIT_MS)
+                            val retryFrame = device.observeAgain()
+                            if (retryFrame == null) {
+                                log("auto-walls-2.0 run home-retry=$homeRetries capture failed")
+                                break
+                            }
+                            frame = retryFrame
+                            menu = WallMenu.inspect(frame.lines, frame.height, frame.width)
+                            entry = WallRunNow.entry(
+                                menu,
+                                frame.observation.state,
+                                frame.observation.confidence
+                            )
+                        }
                         log(
                             "auto-walls-2.0 run entry state=${frame.observation.state.name} " +
                                 "conf=${"%.2f".format(Locale.US, frame.observation.confidence)} " +
-                                "menu=${menu.headerDetail} decision=" +
+                                "retries=$homeRetries menu=${menu.headerDetail} decision=" +
                                 when (entry) {
                                     WallRunNow.Entry.AlreadyOpen -> "already-open"
                                     WallRunNow.Entry.OpenMenu -> "open-menu"
@@ -266,26 +296,137 @@ class AutoWallsScanner(
                                 frame = frame,
                                 builderBaseline = previousBuilder
                             )
+                        } else if (autoOpen) {
+                            // RUN NOW DISCOVERY (Round 4.2): the open panel is
+                            // the Buildings & Heroes menu, not necessarily the
+                            // wall list. The Wall entry can sit below the fold,
+                            // and on the real device it may be a plain `Wall` /
+                            // `Walls` navigation row that opens a separate wall
+                            // screen. Discovery scrolls the menu with a bounded
+                            // budget and opens that row when it is read, then
+                            // hands the positively-confirmed wall frame to the
+                            // same traversal. It never taps a wall group,
+                            // Upgrade or Confirm.
+                            val discovery = discoverWallEntry(frame, menu)
+                            if (!discovery.confirmed) {
+                                val reason = if (discovery.detail.startsWith(
+                                        WallListVerifier.WALL_ENTRY_NOT_FOUND
+                                    )
+                                ) {
+                                    discovery.detail
+                                } else {
+                                    WallListVerifier.WRONG_SCREEN + ": " +
+                                        discovery.detail
+                                }
+                                log(
+                                    "auto-walls-2.0 discovery refused: $reason " +
+                                        "evidence=[${menu.evidence.describe()}] " +
+                                        "band=${menu.headerDetail}"
+                                )
+                                if (!discovery.navigated && discovery.scrolls > 0) {
+                                    // Discovery scrolled the Build menu before it
+                                    // refused; put it back where the user left it.
+                                    // The traversal never ran, so this is the only
+                                    // restore and it runs even on cancellation.
+                                    withContext(NonCancellable) {
+                                        device.scrollBack(
+                                            discovery.scrolls,
+                                            WallListTraversal.measurePanel(
+                                                discovery.frame.lines,
+                                                discovery.frame.width,
+                                                discovery.frame.height
+                                            )
+                                        )
+                                    }
+                                }
+                                emit(RunNowPhase.ABORTED, reason)
+                                // A readable Build menu that holds no Wall entry
+                                // is still a wrong screen: nothing was traversed
+                                // and the bottom was never checked, so the report
+                                // carries the same honest note as the manual gate.
+                                AutoWallsScan.wrongScreen(
+                                    foregroundPackage,
+                                    config,
+                                    now(),
+                                    reason,
+                                    frame = discovery.frame,
+                                    builderBaseline = previousBuilder
+                                )
+                            } else {
+                                if (discovery.scrolls > 0 || discovery.navigated) {
+                                    emit(RunNowPhase.WALL_LIST_CONFIRMED, discovery.detail)
+                                }
+                                log(
+                                    "auto-walls-2.0 wall list confirmed " +
+                                        "rows=${discovery.rows.size} scrolls=${discovery.scrolls} " +
+                                        "navigated=${discovery.navigated} (${discovery.detail})"
+                                )
+                                // A wall screen opened from the `Wall` row is a
+                                // different screen from the Build menu, so its
+                                // own frame anchors the counters, the builder
+                                // strip and the restore signature. An inline
+                                // wall list keeps the menu entry frame for those
+                                // and continues from the frame that proved it.
+                                val scanEntry = if (discovery.navigated) discovery.frame else frame
+                                val seed = if (!discovery.navigated && discovery.scrolls > 0) {
+                                    ScanSeed(
+                                        startFrame = discovery.frame,
+                                        rows = discovery.rows,
+                                        viewports = discovery.viewports,
+                                        scrolls = discovery.scrolls,
+                                        movementObserved = discovery.movementObserved,
+                                    )
+                                } else {
+                                    null
+                                }
+                                emit(
+                                    RunNowPhase.SCANNING_LIST,
+                                    if (discovery.navigated) {
+                                        "wall screen opened from the Wall entry"
+                                    } else if (discovery.scrolls > 0) {
+                                        "wall rows found after ${discovery.scrolls} " +
+                                            "Build-menu scroll(s)"
+                                    } else if (menu.headerDetected) {
+                                        "menu confirmed by header and a wall row"
+                                    } else {
+                                        "menu confirmed by a wall row without a header read " +
+                                            "(${menu.evidence.describe()})"
+                                    }
+                                )
+                                scanList(scanEntry, config, previousBuilder, target, seed, reserves)
+                            }
                         } else {
-                            // SCREEN IDENTITY (Round 4.1): an open list panel is
-                            // not necessarily the WALL list. The build menu that
-                            // lists traps, buildings and heroes satisfies every
-                            // structural signal the menu check uses, so it was
-                            // scrolled to its bottom and reported as a wall scan
-                            // with zero rows. Only a strict `Wall x N` row proves
-                            // the Wall screen (no building, trap or hero name can
-                            // produce one); without it the scan refuses before a
+                            // SCREEN IDENTITY (Round 4.1): the manual diagnostic
+                            // is read-only. An open list panel is not necessarily
+                            // the WALL list, and `scan()` must never scroll to
+                            // find out. Only a strict `Wall x N` row proves the
+                            // Wall screen; without it the scan refuses before a
                             // single swipe.
                             val identity = WallListVerifier.verify(
                                 frame.lines, frame.width, frame.height
                             )
                             if (!identity.confirmed) {
-                                val reason = WallListVerifier.WRONG_SCREEN +
-                                    ": the open menu is not the Wall list (" +
-                                    identity.detail + "); no traversal was attempted " +
-                                    "and the bottom was not checked"
+                                val buildMenuConfirmed = menu.headerDetected ||
+                                    menu.evidence.structurallyOpen ||
+                                    frame.observation.state == GameState.UPGRADE_PANEL
+                                val reason = if (buildMenuConfirmed) {
+                                    val visibleSuffix = identity.observedTitles
+                                        .takeIf { it.isNotEmpty() }
+                                        ?.joinToString(", ")
+                                        ?.let { " (visible entries: $it)" }
+                                        .orEmpty()
+                                    "Buildings & Heroes is open, but no Wall row is visible in this " +
+                                        "viewport. Scroll to your Wall row or use Run now to locate it.$visibleSuffix"
+                                } else {
+                                    WallListVerifier.WRONG_SCREEN +
+                                        ": the open screen is not the Wall list (" +
+                                        identity.detail + "); no traversal was attempted " +
+                                        "and the bottom was not checked"
+                                }
                                 log(
-                                    "auto-walls-2.0 WRONG_SCREEN ${identity.detail} " +
+                                    "auto-walls-2.0 " +
+                                        (if (buildMenuConfirmed) "BUILD_MENU_NO_WALL_IN_VIEWPORT" else WallListVerifier.WRONG_SCREEN) +
+                                        " ${identity.detail} " +
                                         "evidence=[${menu.evidence.describe()}] " +
                                         "band=${menu.headerDetail}"
                                 )
@@ -312,7 +453,7 @@ class AutoWallsScanner(
                                             "(${menu.evidence.describe()})"
                                     }
                                 )
-                                scanList(frame, config, previousBuilder, target)
+                                scanList(frame, config, previousBuilder, target, reserves = reserves)
                             }
                         }
                     }
@@ -357,6 +498,43 @@ class AutoWallsScanner(
         /** True only when the panel was actually confirmed. An abort keeps the
          * last capture for diagnostics but must never be treated as ready. */
         val ready: Boolean
+    )
+
+    /**
+     * Discovery state carried into the traversal so coverage, viewport count
+     * and the restore count stay truthful across the hand-off.
+     */
+    private data class ScanSeed(
+        /** The frame the traversal continues from (may be a later viewport). */
+        val startFrame: WallFrame,
+        /** Rows already read during discovery, in list order. */
+        val rows: List<WallCandidate>,
+        /** Distinct positions already captured, including the entry frame. */
+        val viewports: Int,
+        /** Swipes already sent; the restore must undo them too. */
+        val scrolls: Int,
+        /** True when discovery already proved the list moved. */
+        val movementObserved: Boolean,
+    )
+
+    /** Outcome of the bounded search for the Wall entry in the Build menu. */
+    private data class Discovery(
+        /** The frame that proved the wall list (or the last frame on failure). */
+        val frame: WallFrame,
+        /** Rows read during discovery, in list order. */
+        val rows: List<WallCandidate>,
+        /** Distinct positions captured during discovery. */
+        val viewports: Int,
+        /** Swipes sent during discovery. */
+        val scrolls: Int,
+        /** True when discovery proved the menu moved. */
+        val movementObserved: Boolean,
+        /** True only when a strict `Wall x N` row proved the wall list. */
+        val confirmed: Boolean,
+        /** True when the wall screen was opened from a `Wall` navigation row. */
+        val navigated: Boolean,
+        /** One-line evidence description for the log and the refusal note. */
+        val detail: String,
     )
 
     /**
@@ -425,6 +603,269 @@ class AutoWallsScanner(
     }
 
     /**
+     * Bounded search for the Wall entry in the open Buildings & Heroes menu
+     * (Round 4.2).
+     *
+     * Round 4.1 asked the strict wall-list question on the entry frame and
+     * refused before scrolling, so a Wall entry below the fold was never
+     * reached. Discovery keeps that strict question but asks it in the right
+     * order:
+     *
+     *  1. If the entry frame already shows a strict `Wall x N` row, the list is
+     *     confirmed with **zero** swipes — the existing Run-now behaviour and
+     *     its scroll counts are preserved.
+     *  2. If the frame shows a plain `Wall` / `Walls` navigation row, that row
+     *     is opened with its own one-shot grant, then the wall screen must
+     *     prove itself with a strict `Wall x N` row.
+     *  3. Otherwise the menu is scrolled at most [MAX_DISCOVERY_SCROLLS] times,
+     *     re-checking both forms on every viewport, until the wall list is
+     *     confirmed or the menu provably stops moving.
+     *
+     * It never taps a wall group, Upgrade, Confirm, Gem or Goblin offer: the
+     * only gesture beyond the read-only scroll is the dedicated wall-entry
+     * navigation tap.
+     */
+    private suspend fun discoverWallEntry(
+        entry: WallFrame,
+        entryMenu: WallMenu.State,
+    ): Discovery {
+        // 1. The entry frame may already be the wall list.
+        val entryIdentity = WallListVerifier.verify(
+            entry.lines, entry.width, entry.height, WallScreenScope.WALL_LIST
+        )
+        var rows = entry.candidates()
+        if (entryIdentity.confirmed) {
+            log(
+                "auto-walls-2.0 discovery: wall list already confirmed on the entry frame " +
+                    "(${entryIdentity.detail})"
+            )
+            return Discovery(
+                frame = entry,
+                rows = rows,
+                viewports = 1,
+                scrolls = 0,
+                movementObserved = false,
+                confirmed = true,
+                navigated = false,
+                detail = entryIdentity.detail,
+            )
+        }
+
+        // 2. The entry frame may expose a plain `Wall` / `Walls` navigation row.
+        val entryNav = WallListVerifier.verify(
+            entry.lines, entry.width, entry.height, WallScreenScope.BUILD_MENU
+        )
+        if (entryNav.navigationRow) {
+            return navigateToWallScreen(entry, entryNav, rows)
+        }
+
+        // 3. Scroll the menu a bounded number of times.
+        var frame = entry
+        var menu = entryMenu
+        var scrolls = 0
+        var viewports = 1
+        var movementObserved = false
+        var unchanged = 0
+        var previousAnchors = WallListTraversal.anchors(
+            frame.lines, menu.listTop.takeIf { it > 0 }
+        )
+        var previousProfile = frame.visualProfile?.invoke()
+        // Last readable description of the menu, quoted in a refusal so the
+        // note says what the menu actually listed instead of a bare code.
+        var lastDetail = entryNav.detail
+        var announced = false
+        while (scrolls < MAX_DISCOVERY_SCROLLS) {
+            if (!announced) {
+                emit(
+                    RunNowPhase.DISCOVERING_WALL_ROWS,
+                    "scrolling the Build menu for the Wall entry"
+                )
+                announced = true
+            }
+            val panel = WallListTraversal.measurePanel(frame.lines, frame.width, frame.height)
+            if (panel == null) {
+                return Discovery(
+                    frame, rows, viewports, scrolls, movementObserved,
+                    confirmed = false, navigated = false,
+                    detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                        ": the Build menu panel could not be measured, so discovery " +
+                        "stopped after $scrolls scroll(s)"
+                )
+            }
+            val swipe = device.scrollDetailed(panel)
+            if (!swipe.completed) {
+                log("auto-walls-2.0 discovery scroll=$scrolls rejected reason=\"${swipe.reason ?: "unknown"}\"")
+                return Discovery(
+                    frame, rows, viewports, scrolls, movementObserved,
+                    confirmed = false, navigated = false,
+                    detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                        ": could not scroll the Build menu after $scrolls scroll(s)" +
+                        (swipe.reason?.let { " ($it)" } ?: "")
+                )
+            }
+            scrolls++
+            device.wait(SCROLL_SETTLE_MS)
+            val next = device.observe() ?: return Discovery(
+                frame, rows, viewports, scrolls, movementObserved,
+                confirmed = false, navigated = false,
+                detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                    ": screen capture failed after $scrolls Build-menu scroll(s)"
+            )
+            val nextMenu = WallMenu.inspect(next.lines, next.height, next.width)
+            if (!nextMenu.scanEnabled) {
+                return Discovery(
+                    next, rows, viewports, scrolls, movementObserved,
+                    confirmed = false, navigated = false,
+                    detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                        ": the Build menu closed while looking for the Wall entry " +
+                        "(after $scrolls scroll(s))"
+                )
+            }
+            rows = WallMenu.merge(rows, next.candidates()).rows
+            val nextAnchors = WallListTraversal.anchors(
+                next.lines, nextMenu.listTop.takeIf { it > 0 }
+            )
+            val nextProfile = next.visualProfile?.invoke()
+            val verdict = WallListTraversal.compareMovement(
+                previousAnchors, nextAnchors, previousProfile, nextProfile
+            )
+            when (verdict.movement) {
+                WallListTraversal.Movement.MOVED -> {
+                    movementObserved = true
+                    viewports++
+                    unchanged = 0
+                }
+                WallListTraversal.Movement.UNCHANGED -> unchanged++
+                WallListTraversal.Movement.NO_EVIDENCE -> Unit
+            }
+            log(
+                "auto-walls-2.0 discovery scroll=$scrolls movement=${verdict.movement} " +
+                    "positions=$viewports unchanged=$unchanged (${verdict.detail})"
+            )
+            val identity = WallListVerifier.verify(
+                next.lines, next.width, next.height, WallScreenScope.WALL_LIST
+            )
+            if (identity.confirmed) {
+                return Discovery(
+                    next, rows, viewports, scrolls, movementObserved,
+                    confirmed = true, navigated = false,
+                    detail = "wall rows found after $scrolls Build-menu scroll(s): " +
+                        identity.detail
+                )
+            }
+            val nav = WallListVerifier.verify(
+                next.lines, next.width, next.height, WallScreenScope.BUILD_MENU
+            )
+            lastDetail = nav.detail
+            if (nav.navigationRow) {
+                return navigateToWallScreen(next, nav, rows)
+            }
+            if (unchanged >= DISCOVERY_UNCHANGED_SCROLLS) {
+                return Discovery(
+                    next, rows, viewports, scrolls, movementObserved,
+                    confirmed = false, navigated = false,
+                    detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                        ": the Build menu reached its bottom after $scrolls scroll(s) " +
+                        "without a Wall entry ($lastDetail)"
+                )
+            }
+            frame = next
+            menu = nextMenu
+            previousAnchors = nextAnchors
+            previousProfile = nextProfile
+        }
+        return Discovery(
+            frame, rows, viewports, scrolls, movementObserved,
+            confirmed = false, navigated = false,
+            detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                ": no Wall entry was found in $scrolls Build-menu scroll(s) ($lastDetail)"
+        )
+    }
+
+    /**
+     * Taps the plain `Wall` / `Walls` navigation row and waits for the wall
+     * screen to prove itself with a strict `Wall x N` row.
+     *
+     * The tap is a dedicated navigation grant ([WallDevice.tapWallEntry]); it
+     * cannot select a wall group, Upgrade, Confirm or spend Gems. If the tap is
+     * refused or the wall screen never proves itself, discovery fails closed —
+     * there is no fallback gesture and no optimistic "the list is probably
+     * open".
+     */
+    private suspend fun navigateToWallScreen(
+        from: WallFrame,
+        nav: WallListIdentity,
+        rowsSoFar: List<WallCandidate>,
+    ): Discovery {
+        val box = nav.navigationBox
+        if (box == null) {
+            return Discovery(
+                from, rowsSoFar, 1, 0, false,
+                confirmed = false, navigated = false,
+                detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                    ": the Wall navigation row was read but its box was not measured"
+            )
+        }
+        // The identity layer reads OCR boxes; the device seam speaks screen
+        // boxes. The conversion is geometry only — the tap still targets the
+        // exact row that was read on this frame.
+        val tapBox = ScreenBox(box.left, box.top, box.right, box.bottom)
+        emit(RunNowPhase.DISCOVERING_WALL_ROWS, "opening the Wall screen")
+        log(
+            "auto-walls-2.0 discovery tapping Wall entry at " +
+                "(${tapBox.centerX},${tapBox.centerY}) box=(${tapBox.left},${tapBox.top}).." +
+                "(${tapBox.right},${tapBox.bottom})"
+        )
+        if (!device.tapWallEntry(tapBox)) {
+            return Discovery(
+                from, rowsSoFar, 1, 0, false,
+                confirmed = false, navigated = false,
+                detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                    ": could not tap the Wall entry; no fallback gesture was sent"
+            )
+        }
+        var lastFrame = from
+        var attempts = 0
+        while (attempts < WallRunNow.MENU_ATTEMPTS) {
+            device.wait(WallRunNow.MENU_POLL_MS)
+            val captured = device.observe()
+            if (captured == null) {
+                attempts++
+                log("auto-walls-2.0 discovery wall-screen attempt=$attempts capture failed")
+                continue
+            }
+            attempts++
+            lastFrame = captured
+            val identity = WallListVerifier.verify(
+                captured.lines, captured.width, captured.height, WallScreenScope.WALL_LIST
+            )
+            log(
+                "auto-walls-2.0 discovery wall-screen attempt=$attempts " +
+                    "confirmed=${identity.confirmed} (${identity.detail})"
+            )
+            if (identity.confirmed) {
+                return Discovery(
+                    frame = captured,
+                    rows = captured.candidates(),
+                    viewports = 1,
+                    scrolls = 0,
+                    movementObserved = false,
+                    confirmed = true,
+                    navigated = true,
+                    detail = "wall screen opened from the Wall entry: " + identity.detail
+                )
+            }
+        }
+        return Discovery(
+            lastFrame, rowsSoFar, 1, 0, false,
+            confirmed = false, navigated = false,
+            detail = WallListVerifier.WALL_ENTRY_NOT_FOUND +
+                ": the Wall entry was tapped but no Wall x N row appeared on the wall " +
+                "screen after $attempts capture(s)"
+        )
+    }
+
+    /**
      * Controlled top-to-bottom read of the open list. The first frame is
      * already captured; each iteration reads it, then scrolls one controlled
      * amount and captures again. When the loop ends for any reason the list is
@@ -441,13 +882,22 @@ class AutoWallsScanner(
         config: AutoWallsConfig,
         previousBuilder: BuilderBaseline?,
         target: WallTargetSpec? = null,
+        seed: ScanSeed? = null,
+        reserves: WallTriggerConfig = WallTriggerConfig(),
     ): AutoWallsScanReport {
-        var rows = emptyList<WallCandidate>()
+        var rows = seed?.rows ?: emptyList<WallCandidate>()
         val tracking = target?.let { WallTargetTracking(it) }
         var targetReport: TargetFollowReport? = null
         var leaveListInPlace = false
         var lastMovement = WallListTraversal.Movement.NO_EVIDENCE
-        var counters = readBalances(first, viewport = 1)
+        val balanceStartedAt = now()
+        val balanceSamples = readBalanceSamples(first, viewport = 1).toMutableList()
+        val seedFrame = seed?.startFrame
+        if (seedFrame != null && seedFrame !== first && !seedFrame.fromCache) {
+            balanceSamples += seedFrame.counters()
+        }
+        var counters = WallCounters.agree(balanceSamples)
+        logBalanceDecision(viewport = 1, samples = balanceSamples.size, merged = counters, startedAt = balanceStartedAt)
         // The builder reading is folded into the last VALIDATED baseline: this
         // scan may not have a clean read, but that must not erase a good count.
         val firstBuilder = readBuilders(first, viewport = 1)
@@ -462,14 +912,14 @@ class AutoWallsScanner(
             "auto-walls-2.0 builders state evidence=${foldedBuilder.evidence} " +
                 "age=${foldedBuilder.age.ifEmpty { "-" }} line=\"${builder.panelLine()}\""
         )
-        var frame = first
+        var frame = seed?.startFrame ?: first
         // Distinct viewport POSITIONS captured, not swipe attempts: a swipe that
         // produced no new position does not advance this counter.
-        var viewports = 1
+        var viewports = seed?.viewports ?: 1
         var bottom = false
         var note: String? = null
         var emptyViewports = 0
-        var scrolled = 0
+        var scrolled = seed?.scrolls ?: 0
         // Consecutive scrolls that left the list provably in place. Two of them
         // in a row is the only trustworthy "the list is at its bottom" signal:
         // "no new rows appeared" is not, because a wall-free viewport adds
@@ -486,7 +936,7 @@ class AutoWallsScanner(
         var unreadableViewports = 0
         // True once the traversal demonstrated real movement. A scan that never
         // moved the list cannot honestly claim it reached the bottom of it.
-        var movementObserved = false
+        var movementObserved = seed?.movementObserved ?: false
         // ---- terminal traversal latch -------------------------------------
         // Once the bottom is confirmed the traversal is over for this scan.
         // The device recording showed the loop continuing to swipe after a
@@ -727,14 +1177,21 @@ class AutoWallsScanner(
                 } else {
                     log("auto-walls-2.0 scroll=$scrolled ${panel.detail}")
                 }
-                if (!device.scroll(panel)) {
-                    note = "could not scroll the list; scanned $viewports viewport(s)"
-                    stopReason = "scroll-failed"
+                val swipe = device.scrollDetailed(panel)
+                if (!swipe.completed) {
+                    val reasonDetail = swipe.reason ?: "dispatch rejected"
+                    log("auto-walls-2.0 scroll=$scrolled rejected at viewport=$viewports reason=\"$reasonDetail\"")
+                    note = "could not scroll the list ($reasonDetail); scanned $viewports viewport(s)"
+                    stopReason = "scroll-rejected"
                     break
                 }
                 scrolled++
-                device.wait(SCROLL_SETTLE_MS)
-                val next = device.observe() ?: run {
+                val next = (observeAfterScroll() ?: run {
+                    // Retry once after settle cooldown when an OS screenshot throttle
+                    // dropped the immediate post-scroll capture right at the bottom.
+                    device.wait(SCROLL_SETTLE_MS)
+                    device.observe()
+                }) ?: run {
                     note = "screen capture failed after scrolling"
                     stopReason = "capture-failed"
                     null
@@ -796,8 +1253,25 @@ class AutoWallsScanner(
                 }
                 // Log candidates on every viewport.
                 logCandidates("viewport=$viewports after scroll=$scrolled", frame)
-                // Carry the last valid balance forward only with a stale marker.
-                counters = next.counters(counters)
+                // Accumulate every live non-cached counter reading across viewports
+                // so scrolling from viewport 1 to viewport 2+ never resets a
+                // verified balance back to single-frame unverified, and a single
+                // throttled viewport-1 recapture can be confirmed on later frames.
+                if (!next.fromCache) {
+                    val previousGoldState = counters.goldState()
+                    val previousElixirState = counters.elixirState()
+                    balanceSamples += next.counters()
+                    counters = WallCounters.agree(balanceSamples, previous = counters)
+                    if (counters.goldState() != previousGoldState ||
+                        counters.elixirState() != previousElixirState
+                    ) {
+                        log(
+                            "auto-walls-2.0 balances updated viewport=$viewports samples=${balanceSamples.size} " +
+                                "gold=${counters.gold ?: "-"} goldState=${counters.goldState().name} " +
+                                "elixir=${counters.elixir ?: "-"} elixirState=${counters.elixirState().name}"
+                        )
+                    }
+                }
                 // The builder strip does not move with the list, so the extra
                 // re-captures in readBuilders happened at the first viewport.
                 // Later viewports only contribute a single sample — and ONLY a
@@ -807,7 +1281,8 @@ class AutoWallsScanner(
                     next.lines, next.width, next.height, next.builderFaceAt
                 )
                 if (WallBuilderState.isUsable(nextBuilder) &&
-                    nextBuilder.confidence >= builder.confidence
+                    (builderEvidence != WallBuilderState.EVIDENCE_LIVE ||
+                        nextBuilder.confidence >= builder.confidence)
                 ) {
                     builder = nextBuilder
                     builderEvidence = WallBuilderState.EVIDENCE_LIVE
@@ -951,7 +1426,8 @@ class AutoWallsScanner(
             stopReason = stopReason,
             at = now(),
             builderEvidence = builderEvidence,
-            builderAge = builderAge
+            builderAge = builderAge,
+            reserves = reserves
         )
         val runPhase = WallRunNow.finalPhase(
             rowsDetected = rows.isNotEmpty(),
@@ -989,11 +1465,22 @@ class AutoWallsScanner(
         )
         logBuilders(viewport, attempt = 1, readings.last(), first)
         var attempt = 1
-        while (!readings.last().isDecisive && attempt <= BUILDER_RECAPTURES) {
+        // Fast path: a decisive first capture needs no extra wait/recapture.
+        // When the first capture is uncertain, keep recapturing until majority()
+        // actually becomes decisive (>=2 agreeing decisive captures), rather
+        // than stopping on the very first decisive recapture [UNCERTAIN, DECISIVE].
+        while (!(readings.size == 1 && readings.first().isDecisive) &&
+            !BuilderDetection.majority(readings).isDecisive &&
+            attempt <= BUILDER_RECAPTURES
+        ) {
             device.wait(BUILDER_RECAPTURE_WAIT_MS)
             val frame = device.observeAgain()
             if (frame == null) {
                 log("auto-walls-2.0 builders attempt=${attempt + 1} capture failed")
+                break
+            }
+            if (frame.fromCache) {
+                log("auto-walls-2.0 builders attempt=${attempt + 1} rejected cached capture (id=${frame.captureId})")
                 break
             }
             attempt++
@@ -1029,30 +1516,52 @@ class AutoWallsScanner(
         viewport: Int
     ): WallCounters.Reading {
         val startedAt = now()
+        val readings = readBalanceSamples(first, viewport)
+        val merged = WallCounters.agree(readings)
+        logBalanceDecision(viewport, readings.size, merged, startedAt)
+        return merged
+    }
+
+    private suspend fun readBalanceSamples(
+        first: WallFrame,
+        viewport: Int
+    ): List<WallCounters.Reading> {
         val readings = mutableListOf(first.counters())
         logBalances(viewport, attempt = 1, readings.last())
         var attempt = 1
         while (attempt < BALANCE_SAMPLES) {
-            // No settle wait here: a re-capture is a fresh frame of a screen that
-            // has not moved (no scroll, no upgrade), and the OCR pass itself
-            // gives the HUD time to repaint.
             val frame = device.observeAgain()
             if (frame == null) {
                 log("auto-walls-2.0 balances attempt=${attempt + 1} capture failed")
+                break
+            }
+            if (frame.fromCache) {
+                log("auto-walls-2.0 balances attempt=${attempt + 1} rejected cached capture (id=${frame.captureId})")
                 break
             }
             attempt++
             readings += frame.counters()
             logBalances(viewport, attempt, readings.last())
         }
-        val merged = WallCounters.agree(readings)
+        return readings
+    }
+
+    private fun logBalanceDecision(
+        viewport: Int,
+        samples: Int,
+        merged: WallCounters.Reading,
+        startedAt: Long,
+    ) {
         log(
-            "auto-walls-2.0 balances decision viewport=$viewport samples=${readings.size} " +
-                "gold=${merged.gold ?: "-"} goldStale=${merged.goldStale} " +
-                "elixir=${merged.elixir ?: "-"} elixirStale=${merged.elixirStale} " +
+            "auto-walls-2.0 balances decision viewport=$viewport samples=$samples " +
+                "gold=${merged.gold ?: "-"} goldRaw=\"${merged.goldDetail?.rawOcrText ?: "-"}\" " +
+                "goldStale=${merged.goldStale} goldState=${merged.goldState().name} " +
+                "goldReason=\"${merged.goldStateReason()}\" " +
+                "elixir=${merged.elixir ?: "-"} elixirRaw=\"${merged.elixirDetail?.rawOcrText ?: "-"}\" " +
+                "elixirStale=${merged.elixirStale} elixirState=${merged.elixirState().name} " +
+                "elixirReason=\"${merged.elixirStateReason()}\" " +
                 "ocrMs=${now() - startedAt} line=\"${merged.describe()}\""
         )
-        return merged
     }
 
     private fun logBalances(viewport: Int, attempt: Int, reading: WallCounters.Reading) {
@@ -1062,6 +1571,19 @@ class AutoWallsScanner(
                 "rows=${reading.rows} classified=${reading.classified} " +
                 "line=\"${reading.describe()}\""
         )
+    }
+
+    /**
+     * Wait for the list animation to settle once after a controlled swipe and
+     * then capture a single fresh frame.
+     *
+     * Avoiding burst `device.fingerprint()` capture polls inside the ~1000ms
+     * Android accessibility screenshot interval prevents triggering the OS
+     * `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` cooldown across the scan.
+     */
+    private suspend fun observeAfterScroll(): WallFrame? {
+        device.wait(SCROLL_SETTLE_MS)
+        return device.observe()
     }
 
     private fun logBuilders(
@@ -1088,11 +1610,19 @@ class AutoWallsScanner(
      */
     private fun logCandidates(label: String, frame: WallFrame) {
         if (frame.lines.isEmpty()) return
-        val candidates = WallDiscovery.discover(frame.lines, frame.height, currencyAt = frame.currencyAt)
+        val candidates = WallDiscovery.discover(
+            lines = frame.lines,
+            frameHeight = frame.height,
+            levelForQuantity = frame.wallLevelResolver,
+            frameWidth = frame.width,
+            cardDividerYs = frame.cardDividerYs,
+            currencyAt = frame.currencyAt
+        )
         val headerOk = WallMenu.inspect(frame.lines, frame.height, frame.width).scanEnabled
         log("auto-walls-2.0 $label header=$headerOk raw=${frame.lines.size} candidates=${candidates.size}")
         for (c in candidates) {
             val missing = buildList {
+                if (c.levelConflict != null) add("conflict=\"${c.levelConflict}\"")
                 if (c.level <= 0) add("level=$levelUnknown")
                 if (c.price <= 0L) add("price=$priceUnknown")
                 if (c.currency == "unknown" || c.currency.isBlank()) add("currency=$currencyUnknown")
@@ -1102,7 +1632,8 @@ class AutoWallsScanner(
                 "auto-walls-2.0   candidate id=${c.id} title=\"${c.title ?: "-"}\" " +
                     "level=${c.level} price=${c.price} currency=${c.currency} " +
                     "count=${c.count ?: "-"} conf=${"%.2f".format(c.confidence)} " +
-                    "state=${c.state} ${if (missing.isEmpty()) "ok" else "missing:${missing.joinToString(",")}"}"
+                    "state=${c.state} ${if (missing.isEmpty()) "ok" else "missing:${missing.joinToString(",")}"} " +
+                    (c.identityDetail?.let { "detail=\"$it\"" } ?: "")
             )
         }
     }
@@ -1174,12 +1705,16 @@ class AutoWallsScanner(
     }
 
     companion object {
-        /** Pause for the list to settle after a scroll before reading again. */
-        const val SCROLL_SETTLE_MS = 800L
+        /** Pause for the list to settle after a controlled scroll before reading again. */
+        const val SCROLL_SETTLE_MS = 450L
         /** Extra read-only captures before declaring the header missing. */
         const val HEADER_RECAPTURES = 2
         /** Pause between header re-captures, enough for one OCR pass to differ. */
         const val HEADER_RECAPTURE_WAIT_MS = 500L
+        /** Bounded fresh captures before aborting a weak HOME reading at 0.45 confidence. */
+        const val HOME_RECAPTURES = 2
+        /** Pause before retrying a weak HOME capture so transient UI overlays settle without tight polling. */
+        const val HOME_RECAPTURE_WAIT_MS = 550L
         /** Max retries for corrective restore swipes. */
         private const val RESTORE_RETRIES = 3
         /** Extra read-only captures when the builder strip is not decisive. */
@@ -1207,7 +1742,17 @@ class AutoWallsScanner(
          * counts distinct viewports, so a swipe that never reaches the list would
          * otherwise loop forever.
          */
-        private const val MAX_SCROLL_ATTEMPTS = 20
+        private const val MAX_SCROLL_ATTEMPTS = 36
+
+        /**
+         * Hard cap on Build-menu swipes spent looking for the Wall entry. Scaled
+         * to controlled 40% overlapping swipes so deep hero/building lists still
+         * reach the Wall row without timing out early.
+         */
+        private const val MAX_DISCOVERY_SCROLLS = 14
+
+        /** Consecutive proven no-movement swipes that end discovery early. */
+        private const val DISCOVERY_UNCHANGED_SCROLLS = 2
 
         private val SCAN_IDS = AtomicLong()
 

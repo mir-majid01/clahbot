@@ -21,7 +21,7 @@ class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
     override fun classify(numberBox: OcrBox): ResourceKind? {
         val sampleHeight = (numberBox.height * 1.4f).toInt().coerceIn(24, 96)
         val sampleWidth = (numberBox.height * 2.0f).toInt().coerceIn(32, 150)
-        val gap = maxOf(6, numberBox.height / 4)
+        val gap = maxOf(4, numberBox.height / 4)
         val right = classifyWindow(
             left = (numberBox.right + gap).coerceAtLeast(0),
             width = sampleWidth,
@@ -87,10 +87,13 @@ class BitmapIconColorSampler(private val bitmap: Bitmap) : IconColorSampler {
                 Color.RGBToHSV(red, green, blue, hsv)
                 val hue = hsv[0]
                 when {
-                    hue in 25f..70f && saturation >= 0.40f && value >= 0.35f -> gold++
-                    hue in 275f..325f && saturation >= 0.40f && value >= 0.42f -> elixir++
-                    hue in 250f..330f && saturation >= 0.20f && value < 0.42f -> dark++
-                    value < 0.42f && saturation >= 0.20f -> dark++
+                    // Gold coins sit in warm yellow-gold hues with high saturation and value;
+                    // excludes brownish-tan Buildings & Heroes list card backgrounds (H~25..34, S~0.40).
+                    hue in 36f..65f && saturation >= 0.56f && value >= 0.52f -> gold++
+                    hue in 270f..330f && saturation >= 0.38f && value >= 0.38f -> elixir++
+                    // Dark Elixir is strictly dark purple/indigo; never treat brown wood borders
+                    // or dark shadows in general hues as Dark Elixir.
+                    hue in 250f..325f && saturation >= 0.22f && value < 0.38f -> dark++
                 }
             }
         }

@@ -138,4 +138,71 @@ class WallSelectionTest {
     fun `no candidates selected from an empty list`() {
         assertNull(WallSelection.select(emptyList(), WallSelectionConfig()))
     }
+
+    // ---- Round 4.4 Stage 6: the currency preference --------------------------
+
+    private val mixedCurrencies = listOf(
+        candidate("elixiry", level = 9, price = 20_000, listIndex = 0, currency = "elixir"),
+        candidate("goldy", level = 8, price = 30_000, listIndex = 1, currency = "gold")
+    )
+
+    @Test
+    fun `a gold preference ranks the gold row first even when elixir is cheaper`() {
+        val config = WallSelectionConfig(
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH
+        )
+        assertEquals("elixiry", WallSelection.select(mixedCurrencies, config)?.id)
+        assertEquals(
+            "goldy",
+            WallSelection.select(mixedCurrencies, config, WallCurrency.GOLD)?.id
+        )
+    }
+
+    @Test
+    fun `an elixir preference ranks the elixir row first even when gold is cheaper`() {
+        val config = WallSelectionConfig(
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH
+        )
+        assertEquals(
+            "elixiry",
+            WallSelection.select(mixedCurrencies, config, WallCurrency.ELIXIR)?.id
+        )
+    }
+
+    @Test
+    fun `the currency preference never overrides the pay with filter`() {
+        // "Pay with gold" makes the elixir row ineligible, so an elixir
+        // preference cannot bring it back.
+        val config = WallSelectionConfig(
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.GOLD
+        )
+        val picked = WallSelection.select(mixedCurrencies, config, WallCurrency.ELIXIR)
+        assertEquals("goldy", picked?.id)
+        assertEquals(1, WallSelection.rank(mixedCurrencies, config, WallCurrency.ELIXIR).size)
+    }
+
+    @Test
+    fun `the preference only reorders - every eligible row is still ranked`() {
+        val config = WallSelectionConfig(
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH
+        )
+        val ranked = WallSelection.rank(mixedCurrencies, config, WallCurrency.GOLD)
+        assertEquals(2, ranked.size)
+        assertEquals("goldy", ranked.first().id)
+        assertEquals("elixiry", ranked.last().id)
+    }
+
+    @Test
+    fun `without a preference the strategy order is unchanged`() {
+        val config = WallSelectionConfig(
+            strategy = WallSelectionStrategy.CHEAPEST_FIRST,
+            currency = WallCurrency.BOTH
+        )
+        assertEquals("elixiry", WallSelection.select(mixedCurrencies, config, null)?.id)
+        assertEquals("elixiry", WallSelection.select(mixedCurrencies, config, WallCurrency.BOTH)?.id)
+    }
 }

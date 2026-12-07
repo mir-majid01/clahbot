@@ -522,7 +522,7 @@ fun AcVillagePlannerSection(
         if (state.profiles.isEmpty()) {
             AcEmptyState(
                 title = "No village profile",
-                body = "Import a Clash village export to track wall inventory, priority and verification.",
+                body = "Import a Clash village export to track wall inventory, priority and optional tag checks.",
             ) {
                 AcPrimaryButton(
                     label = if (importBusy) "Importing…" else "Paste JSON",
@@ -620,7 +620,7 @@ fun AcVillagePlannerSection(
             if (activeProfile == null) {
                 AcEmptyState(
                     title = "No active profile",
-                    body = "Verification, live reconciliation and priority need an explicitly selected profile.",
+                    body = "Live reconciliation and priority need an explicitly selected profile.",
                 ) {
                     AcTextAction("Select a profile above") {}
                 }
@@ -695,7 +695,7 @@ fun AcVillagePlannerSection(
                                 verificationBusy && verificationCountdown > 0 ->
                                     "Switch to Clash — ${verificationCountdown}s"
                                 verificationBusy -> "Reading tag…"
-                                else -> "Verify"
+                                else -> "Re-check tag"
                             },
                             onClick = { startVerification() },
                             enabled = !verificationBusy,
@@ -709,8 +709,8 @@ fun AcVillagePlannerSection(
                         )
                     }
                     Text(
-                        "Verify reads the player tag from the Clash profile screen after $VERIFICATION_DELAY_SECONDS s. " +
-                            "Open that screen before tapping Verify.",
+                        "Optional tag check: reads the player tag from the Clash profile screen after " +
+                            "$VERIFICATION_DELAY_SECONDS s. It never blocks planning or upgrades.",
                         fontSize = 9.5.sp,
                         color = Color(Ds.MUTED),
                         modifier = Modifier.padding(top = 6.dp),
@@ -932,13 +932,13 @@ fun AcVillagePlannerSection(
 
                 AcDivider()
 
-                // --- Verification ----------------------------------------------------
-                AcSectionLabel("PROFILE VERIFICATION")
+                // --- Last tag check (optional diagnostic) ----------------------------
+                AcSectionLabel("LAST TAG CHECK (OPTIONAL)")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AcChip(verifyChip.first, verifyChip.second)
                     Spacer(Modifier.weight(1f))
                     AcTextAction(
-                        label = if (verificationBusy) "Verifying…" else "Verify player tag",
+                        label = if (verificationBusy) "Reading tag…" else "Re-check player tag",
                         onClick = { startVerification() },
                         enabled = !verificationBusy,
                     )
@@ -1070,7 +1070,7 @@ fun AcVillagePlannerSection(
                 ) {
                     Column {
                         AcKeyValueRow("Profile", status.profile)
-                        AcKeyValueRow("Verification", status.verification)
+                        AcKeyValueRow("Last tag check", status.verification)
                         AcKeyValueRow("Scan", status.scan)
                         AcKeyValueRow("Priority", status.priority)
                         AcKeyValueRow("Refusal", status.refusal, AcTone.WARN)
@@ -1438,11 +1438,12 @@ private fun PlannerInventoryRow(
 
 private fun verificationChip(verification: ProfileVerification): Pair<String, AcTone> =
     when (verification.state) {
-        ProfileVerification.State.VERIFIED_OCR -> "VERIFIED" to AcTone.SUCCESS
-        ProfileVerification.State.VERIFIED_MANUAL -> "MANUAL" to AcTone.WARN
-        ProfileVerification.State.MISMATCH -> "MISMATCH" to AcTone.DANGER
-        ProfileVerification.State.AMBIGUOUS -> "AMBIGUOUS" to AcTone.DANGER
-        ProfileVerification.State.NONE -> "PENDING" to AcTone.WARN
+        ProfileVerification.State.VERIFIED_OCR -> "TAG CHECKED" to AcTone.SUCCESS
+        ProfileVerification.State.VERIFIED_MANUAL -> "TAG MANUAL" to AcTone.WARN
+        ProfileVerification.State.MISMATCH -> "TAG MISMATCH" to AcTone.DANGER
+        ProfileVerification.State.AMBIGUOUS -> "TAG AMBIGUOUS" to AcTone.DANGER
+        // Optional diagnostic, never a blocker.
+        ProfileVerification.State.NONE -> "TAG CHECK OPTIONAL" to AcTone.NEUTRAL
     }
 
 private fun levelStatusLabel(status: LevelStatus?): String = when (status) {

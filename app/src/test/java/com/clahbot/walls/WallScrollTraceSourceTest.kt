@@ -2,6 +2,7 @@ package com.clahbot.walls
 
 import com.clahbot.game.ScreenBox
 import com.clahbot.diag.DiagBox
+import com.clahbot.diag.DiagCaptureCoordinator
 import com.clahbot.diag.DiagCoordinateSpace
 import com.clahbot.diag.DiagListPanel
 import com.clahbot.diag.DiagObservation
@@ -9,6 +10,9 @@ import com.clahbot.diag.DiagObservationSource
 import com.clahbot.diag.DiagOcrLine
 import com.clahbot.diag.DiagPoint
 import com.clahbot.diag.DiagScrollStep
+import com.clahbot.diag.DiagSession
+import com.clahbot.diag.DiagSessionSink
+import com.clahbot.diag.DiagWriteResult
 import com.clahbot.walls.WallDevice
 import com.clahbot.walls.WallFrame
 import com.clahbot.walls.WallListTraversal
@@ -107,7 +111,10 @@ class WallScrollTraceSourceTest {
         }
     }
 
-    private class FakeDevice(var scrollResult: Boolean = true) : WallDevice {
+    private class FakeDevice(
+        var scrollResult: Boolean = true,
+        var failureReason: String? = null,
+    ) : WallDevice {
         val scrolls = mutableListOf<WallListTraversal.WallListPanel?>()
         val taps = mutableListOf<ScreenBox>()
 
@@ -124,6 +131,8 @@ class WallScrollTraceSourceTest {
             scrolls += panel
             return scrollResult
         }
+
+        override fun lastScrollFailureReason(): String? = failureReason
 
         override suspend fun wait(ms: Long) = Unit
         override fun now(): Long = 0L
@@ -243,5 +252,64 @@ class WallScrollTraceSourceTest {
         // No movement was demonstrated, so the bottom is not claimed.
         assertTrue(third.scrollStep!!.stopReason!!.contains("unverified"))
         assertFalse(third.scrollStep!!.movementObserved)
+    }
+
+    @Test
+    fun `rejected swipe surfaces exact detail and never reports moved=yes even if anchors shift`() = runBlocking {
+        val capture = FakeCapture(listOf(top, next, bottom))
+        val device = FakeDevice(
+            scrollResult = false,
+            failureReason = "accessibility GestureResultCallback.onCancelled"
+        )
+
+        val source = WallScrollTraceSource(capture, device, maxSteps = 5)
+        val first = source.observe(1)
+        val step1 = requireNotNull(first.scrollStep)
+        assertEquals("rejected", step1.swipeResult)
+        assertTrue(step1.traceComplete)
+        assertEquals("accessibility GestureResultCallback.onCancelled", step1.rejectionReason)
+        assertTrue(step1.stopReason!!.contains("accessibility GestureResultCallback.onCancelled"))
+        assertFalse(step1.movementObserved)
+
+        // Even if observed again manually and anchors happen to differ (for example
+        // a floating panel or screen animation shifted), a rejected swipe must never
+        // count as scroll movement.
+        val second = source.observe(2)
+        val step2 = requireNotNull(second.scrollStep)
+        assertEquals("not dispatched", step2.swipeResult)
+        assertFalse(step2.movementObserved)
+        assertEquals(1, device.scrolls.size)
+    }
+
+    @Test
+    fun `coordinator stops after rejected step 1 with moved=no`() = runBlocking {
+        val capture = FakeCapture(listOf(top, next, bottom))
+        val device = FakeDevice(
+            scrollResult = false,
+            failureReason = "accessibility dispatchGesture returned false (service busy or unsupported)"
+        )
+        val source = WallScrollTraceSource(capture, device, maxSteps = 5)
+        var captured: DiagSession? = null
+        val coordinator = DiagCaptureCoordinator(
+            source = source,
+            sink = object : DiagSessionSink {
+                override fun write(session: DiagSession): DiagWriteResult {
+                    captured = session
+                    return DiagWriteResult("", "", 0, 0L)
+                }
+            },
+            captureCount = 5,
+            settleDelayMs = 0L,
+            stopWhen = { it.scrollStep?.traceComplete == true }
+        )
+
+        val session = coordinator.run("diag-test", 0L, imagesEnabled = false)
+        assertNotNull(captured)
+        assertEquals(1, session.observations.size)
+        assertFalse(session.scrollMovementObserved)
+        assertEquals(
+            "accessibility dispatchGesture returned false (service busy or unsupported)",
+            session.scrollTrace.single().rejectionReason
+        )
     }
 }

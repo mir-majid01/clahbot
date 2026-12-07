@@ -240,7 +240,19 @@ class VillagePlannerStageDTest {
         assertEquals(300, runtime.reconciliation!!.liveDetectedTotal)
         assertEquals(13, runtime.plan?.head?.level)
         assertEquals("row-13", runtime.plan?.head?.sourceCandidateId)
-        assertTrue(runtime.lastRefusal!!.contains("verify"))
+        // Round 4.2: the refusal is the real authorization gate (tapping is
+        // off in this fixture), never the optional player-tag OCR.
+        assertNotNull(runtime.authorization)
+        assertFalse(runtime.authorization!!.allowed)
+        assertTrue(
+            "unexpected refusal: ${runtime.lastRefusal}",
+            runtime.lastRefusal!!.contains("wall tapping allowed")
+        )
+        assertFalse(
+            "OCR must not be the refusal any more: ${runtime.lastRefusal}",
+            runtime.lastRefusal!!.contains("player tag") ||
+                runtime.lastRefusal!!.contains("verify the account")
+        )
     }
 
     @Test
@@ -325,9 +337,18 @@ class VillagePlannerStageDTest {
         val status = VillagePlannerPresenter.status(repo.state.value)
 
         assertEquals("#QP2YG0JRJ", status.profile)
-        assertEquals("not verified", status.verification)
+        assertEquals("not checked (optional)", status.verification)
         assertTrue(status.scan.contains("no live scan"))
-        assertTrue(status.refusal.contains("verify"))
+        // Round 4.2: the selected profile alone is enough to plan; the
+        // remaining refusal is the missing live scan, never the tag check.
+        assertTrue(
+            "unexpected refusal: ${status.refusal}",
+            status.refusal.contains("no live scan")
+        )
+        assertFalse(
+            "the optional tag check must not refuse: ${status.refusal}",
+            status.refusal.contains("verify the account")
+        )
     }
 
     @Test

@@ -1,0 +1,73 @@
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:compileDebugAidl UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :ocr:preBuild UP-TO-DATE
+> Task :ocr:preDebugBuild UP-TO-DATE
+> Task :ocr:writeDebugAarMetadata UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResValues UP-TO-DATE
+> Task :ocr:generateDebugResources UP-TO-DATE
+> Task :ocr:packageDebugResources UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:extractDeepLinksDebug UP-TO-DATE
+> Task :ocr:processDebugManifest UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :ocr:compileDebugLibraryResources UP-TO-DATE
+> Task :ocr:parseDebugLocalResources UP-TO-DATE
+> Task :ocr:generateDebugRFile UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :ocr:checkKotlinGradlePluginConfigurationErrors
+> Task :ocr:compileDebugKotlin UP-TO-DATE
+> Task :ocr:javaPreCompileDebug UP-TO-DATE
+> Task :ocr:compileDebugJavaWithJavac NO-SOURCE
+> Task :ocr:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :app:mergeDebugShaders UP-TO-DATE
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :ocr:mergeDebugShaders UP-TO-DATE
+> Task :ocr:compileDebugShaders NO-SOURCE
+> Task :ocr:generateDebugAssets UP-TO-DATE
+> Task :ocr:packageDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:packageDebugUnitTestForUnitTest UP-TO-DATE
+> Task :app:generateDebugUnitTestConfig UP-TO-DATE
+> Task :ocr:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :ocr:processDebugJavaRes UP-TO-DATE
+> Task :app:compileDebugKotlin
+w: file:///C:/Users/HP/Desktop/clahBOT/.worktrees/integration/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:634:35 Unnecessary safe call on a non-null receiver of type WallTargetSpec?
+w: file:///C:/Users/HP/Desktop/clahBOT/.worktrees/integration/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:823:21 The value 'TraversalState.BOTTOM_CONFIRMED' assigned to 'var traversal: AutoWallsScanner.TraversalState defined in com.clahbot.walls.AutoWallsScanner.scanList' is never used
+w: file:///C:/Users/HP/Desktop/clahBOT/.worktrees/integration/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:829:89 Unnecessary safe call on a non-null receiver of type WallTargetSpec?
+w: file:///C:/Users/HP/Desktop/clahBOT/.worktrees/integration/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:831:44 Unnecessary safe call on a non-null receiver of type TargetFollowReport?
+w: file:///C:/Users/HP/Desktop/clahBOT/.worktrees/integration/app/src/main/java/com/clahbot/walls/AutoWallsScanner.kt:1141:39 Variable 'currentFrame' initializer is redundant
+
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:bundleDebugClassesToRuntimeJar FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:bundleDebugClassesToRuntimeJar'.
+> java.nio.file.FileSystemException: C:\Users\HP\Desktop\clahBOT\.worktrees\integration\app\build\intermediates\runtime_app_classes_jar\debug\classes.jar: The process cannot access the file because it is being used by another process
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1m 15s
+40 actionable tasks: 4 executed, 36 up-to-date

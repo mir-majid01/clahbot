@@ -249,6 +249,16 @@ object BuilderDetection {
     ): Reading {
         val free = slot.free
         val total = slot.total
+        if (total < MIN_REGULAR_BUILDERS) {
+            return Reading(
+                status = Status.UNCERTAIN,
+                goblinBuilderOffer = false,
+                goblinOfferKnown = false,
+                builderApprenticeHelper = apprentice,
+                bOBDetected = bob,
+                confidence = 0.30f
+            )
+        }
         val busy = (total - free).coerceAtLeast(0)
         return Reading(
             status = if (free > 0) Status.AVAILABLE else Status.NONE_AVAILABLE,
@@ -278,6 +288,17 @@ object BuilderDetection {
      */
     private fun goblinSlot(slot: Slot, apprentice: Boolean, bob: Boolean): Reading {
         val regularTotal = slot.total - 1
+        if (regularTotal <= 0) {
+            // 0/1 or 1/1 is a forge/pet/research badge, never a Goblin Builder offer.
+            return Reading(
+                status = Status.UNCERTAIN,
+                goblinBuilderOffer = false,
+                goblinOfferKnown = false,
+                builderApprenticeHelper = apprentice,
+                bOBDetected = bob,
+                confidence = 0.30f
+            )
+        }
         if (regularTotal < MIN_GOBLIN_REGULAR_TOTAL) {
             return Reading(
                 status = Status.UNCERTAIN,
@@ -316,6 +337,24 @@ object BuilderDetection {
     /** `free/total`, allowing OCR slash variants and stray spaces. */
     private val FRACTION = Regex("(\\d{1,2})\\s*[/|\\\\]\\s*(\\d{1,2})")
 
+    /** Strip-scoped fallback accepting common single-glyph OCR confusions (`O/5`, `0/S`). */
+    private val STRIP_NOISY_FRACTION = Regex("([0-9OoIlSsBG]{1,2})\\s*[/|\\\\]\\s*([0-9OoIlSsBG]{1,2})")
+
+    private fun parseStripDigitToken(raw: String): Int? = buildString {
+        for (ch in raw) {
+            append(
+                when (ch) {
+                    'O', 'o' -> '0'
+                    'I', 'l' -> '1'
+                    'S', 's' -> '5'
+                    'B' -> '8'
+                    'G' -> '6'
+                    else -> ch
+                }
+            )
+        }
+    }.toIntOrNull()
+
     /**
      * The left-most fraction of the builder strip. Fractions are clustered by
      * horizontal position first, so a line that OCR merged (`1/7 1/2 0/1`) and
@@ -337,14 +376,29 @@ object BuilderDetection {
                     append(element.text)
                 }
             }
-            val matches = FRACTION.findAll(text).toList()
+            val lineBox = line.box
+            val lineInStrip = lineBox != null &&
+                frameWidth > 0 && frameHeight > 0 &&
+                lineBox.centerY >= frameHeight * BOTTOM_REGION &&
+                lineBox.centerX >= frameWidth * RIGHT_REGION
+            val usedStripNormalization = lineInStrip
+            val activeRegex = if (usedStripNormalization) STRIP_NOISY_FRACTION else FRACTION
+            val matches = activeRegex.findAll(text).toList()
             if (matches.isEmpty()) continue
             val elementBoxes = line.elements
-                .filter { it.box != null && FRACTION.containsMatchIn(it.text) }
+                .filter { it.box != null && activeRegex.containsMatchIn(it.text) }
                 .mapNotNull { it.box }
             matches.forEachIndexed { index, match ->
-                val free = match.groupValues[1].toIntOrNull() ?: return@forEachIndexed
-                val total = match.groupValues[2].toIntOrNull() ?: return@forEachIndexed
+                val free = if (usedStripNormalization) {
+                    parseStripDigitToken(match.groupValues[1])
+                } else {
+                    match.groupValues[1].toIntOrNull()
+                } ?: return@forEachIndexed
+                val total = if (usedStripNormalization) {
+                    parseStripDigitToken(match.groupValues[2])
+                } else {
+                    match.groupValues[2].toIntOrNull()
+                } ?: return@forEachIndexed
                 if (total !in 1..MAX_BUILDERS) return@forEachIndexed
                 if (free < 0 || free > total) return@forEachIndexed
                 val box = if (elementBoxes.size == matches.size) {
@@ -405,6 +459,41 @@ object BuilderDetection {
 
     private fun normalize(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
 
+    /**
+     * True when the lines already contain at least one regular-builder-scale
+     * fraction (`total >= 2`, e.g., `0/5` or `3/6`, excluding `0/1` lab/pet
+     * badges) inside the bottom-right builder strip. Used by [AutoWallsDevice]
+     * so `0/1 + 0/1` never skips the upscaled strip re-read when `0/5` was missed.
+     */
+    fun hasRegularStripFraction(
+        lines: List<OcrLine>,
+        frameWidth: Int,
+        frameHeight: Int
+    ): Boolean {
+        if (frameWidth <= 0 || frameHeight <= 0) return false
+        return lines.any outer@{ line ->
+            val box = line.box ?: return@outer false
+            if (box.centerY < frameHeight * BOTTOM_REGION ||
+                box.centerX < frameWidth * RIGHT_REGION ||
+                isBuildersHut(line.text)
+            ) {
+                return@outer false
+            }
+            val text = buildString {
+                append(line.text)
+                for (element in line.elements) {
+                    append(' ')
+                    append(element.text)
+                }
+            }
+            STRIP_NOISY_FRACTION.findAll(text).any inner@{ match ->
+                val free = parseStripDigitToken(match.groupValues[1]) ?: return@inner false
+                val total = parseStripDigitToken(match.groupValues[2]) ?: return@inner false
+                total in MIN_REGULAR_BUILDERS..MAX_BUILDERS && free in 0..total
+            }
+        }
+    }
+
     private const val GOBLIN = "goblin"
     private const val APPRENTICE = "apprentice"
     private const val BOB = "bob"
@@ -412,6 +501,13 @@ object BuilderDetection {
 
     /** Clash never has more than a handful of builders; larger totals are noise. */
     private const val MAX_BUILDERS = 10
+
+    /**
+     * A real regular builder slot always has at least two starting huts. A
+     * `0/1` or `1/1` fraction is a laboratory, forge or pet house, never a
+     * builder count.
+     */
+    private const val MIN_REGULAR_BUILDERS = 2
 
     /**
      * A real goblin slot counts at least the two starting regular builders plus

@@ -47,6 +47,8 @@ class WallScrollTraceSource(
     private var previousAnchors: List<WallListTraversal.WallAnchor> = emptyList()
     private var unchangedStreak = 0
     private var movementObserved = false
+    private var awaitMovementFromCompletedSwipe = false
+    private var lastRejectionReason: String? = null
     private var stopped: String? = null
 
     override suspend fun observe(index: Int): DiagObservation {
@@ -65,10 +67,10 @@ class WallScrollTraceSource(
             listTop = panel?.listTop?.takeIf { it > 0 } ?: observation.listPanel?.listTop
         )
 
-        val verdict = if (index <= 1) {
-            null
-        } else {
-            WallListTraversal.compareAnchors(previousAnchors, anchors)
+        val verdict = when {
+            index <= 1 -> null
+            !awaitMovementFromCompletedSwipe -> null
+            else -> WallListTraversal.compareAnchors(previousAnchors, anchors)
         }
         if (verdict != null) {
             when (verdict.movement) {
@@ -92,16 +94,27 @@ class WallScrollTraceSource(
         } else {
             arc(panel, frameWidth, frameHeight)
         }
+        var rejectionReason: String? = null
         val swipeResult = when {
             stopped != null || isLast -> "not dispatched"
             panel == null -> "not dispatched"
-            else -> if (device.scroll(panel)) "completed" else "rejected"
+            else -> {
+                val dispatch = device.scrollDetailed(panel)
+                if (dispatch.completed) {
+                    "completed"
+                } else {
+                    rejectionReason = dispatch.reason ?: "dispatch point refused"
+                    lastRejectionReason = rejectionReason
+                    "rejected"
+                }
+            }
         }
-        if (swipeFrom != null && swipeResult == "completed") {
+        awaitMovementFromCompletedSwipe = (swipeFrom != null && swipeResult == "completed")
+        if (awaitMovementFromCompletedSwipe) {
             wait(settleMs)
         }
 
-        val stopReason = resolveStop(index, panel, swipeResult)
+        val stopReason = resolveStop(index, panel, swipeResult, rejectionReason)
         previousAnchors = anchors
 
         val step = DiagScrollStep(
@@ -116,11 +129,16 @@ class WallScrollTraceSource(
             swipeToY = swipeFrom?.toY,
             swipeInsideMeasuredPanel = swipeFrom?.insideMeasuredPanel == true,
             swipeResult = swipeResult,
-            movement = verdict?.movement?.name ?: "first viewport",
+            movement = when {
+                index <= 1 -> "first viewport"
+                !awaitMovementFromCompletedSwipe && verdict == null -> "not swiped"
+                else -> verdict?.movement?.name ?: "first viewport"
+            },
             evidence = verdict?.evidence?.name ?: "none",
             unchangedStreak = unchangedStreak,
             movementObserved = movementObserved,
-            stopReason = stopReason
+            stopReason = stopReason,
+            rejectionReason = rejectionReason ?: lastRejectionReason
         )
         return observation.copy(scrollStep = step)
     }
@@ -135,7 +153,8 @@ class WallScrollTraceSource(
     private fun resolveStop(
         index: Int,
         panel: WallListTraversal.WallListPanel?,
-        swipeResult: String
+        swipeResult: String,
+        rejectionReason: String? = null
     ): String? {
         if (stopped != null) return stopped
         if (index >= maxSteps) {
@@ -147,7 +166,8 @@ class WallScrollTraceSource(
             return stopped
         }
         if (swipeResult == "rejected") {
-            stopped = "the list swipe was rejected by the dispatch point"
+            val detail = rejectionReason?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            stopped = "the list swipe was rejected by the dispatch point$detail"
             return stopped
         }
         if (unchangedStreak >= BOTTOM_UNCHANGED_STEPS && movementObserved) {

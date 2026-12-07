@@ -193,7 +193,7 @@ object VillagePlannerPresenter {
         }
 
         val refusal = runtime.lastRefusal
-            ?: sessionRefusalReason(state.verification)
+            ?: profileRefusalReason(state.activeTag)
             ?: "not blocked"
 
         return VillagePlannerStatus(

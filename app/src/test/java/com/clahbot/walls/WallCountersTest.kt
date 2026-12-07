@@ -279,4 +279,162 @@ class WallCountersTest {
         assertEquals(500_000L, agreed.gold)
         assertTrue("a carried value must be marked stale", agreed.goldStale)
     }
+
+    // ---- Round 4.4 Stage 2: honest resource states -------------------------
+
+    @Test
+    fun `a single capture is readable but unverified`() {
+        val page = listOf(line("4 212 343", 0.89f, 0.06f))
+
+        val reading = WallCounters.read(page, width, height, classifier(ResourceKind.GOLD))
+
+        assertEquals(BalanceState.READABLE_BUT_UNVERIFIED, reading.goldState())
+        assertFalse(BalanceState.READABLE_BUT_UNVERIFIED.authorizes)
+        assertTrue(
+            "the reason must name the real defect",
+            reading.goldStateReason().contains("not independently verified")
+        )
+    }
+
+    @Test
+    fun `an agreed balance is readable and verified`() {
+        val readings = listOf(
+            WallCounters.Reading(gold = 1_000_000L),
+            WallCounters.Reading(gold = 1_000_000L),
+            WallCounters.Reading(gold = 1_000_000L)
+        )
+
+        val agreed = WallCounters.agree(readings)
+
+        assertEquals(BalanceState.READABLE_AND_VERIFIED, agreed.goldState())
+        assertTrue(BalanceState.READABLE_AND_VERIFIED.authorizes)
+        assertTrue(agreed.goldStateReason().contains("verified"))
+    }
+
+    @Test
+    fun `a carried balance is stale and never authorizes`() {
+        val previous = WallCounters.Reading(gold = 1_500_000L)
+        val page = listOf(line("90", 0.55f, 0.06f))
+
+        val reading = WallCounters.read(
+            page, width, height,
+            classifier(ResourceKind.GOLD),
+            previous = previous
+        )
+
+        assertEquals(BalanceState.STALE, reading.goldState())
+        assertFalse(BalanceState.STALE.authorizes)
+        assertTrue(reading.goldStateReason().contains("stale"))
+    }
+
+    @Test
+    fun `an unreadable balance says so`() {
+        val reading = WallCounters.read(emptyList(), width, height, classifier())
+
+        assertEquals(BalanceState.UNREADABLE, reading.goldState())
+        assertEquals(BalanceState.UNREADABLE, reading.elixirState())
+        assertTrue(reading.goldStateReason().contains("unreadable"))
+    }
+
+    @Test
+    fun `a stale balance never makes an upgrade look affordable`() {
+        val row = WallCandidate(
+            id = "wall:wallx177:l18:c177:p5000000:gold",
+            level = 18,
+            price = 5_000_000L,
+            currency = "gold",
+            listIndex = 0,
+            confidence = 0.9f,
+            count = 177,
+            title = "Wall x 177",
+            state = WallRowState.IDENTIFIED
+        )
+
+        val stale = WallAffordability.evaluate(
+            row,
+            5_000_000L,
+            null,
+            goldState = BalanceState.STALE
+        )
+
+        assertNull("a stale balance is unknown, not affordable", stale.affordable)
+        assertTrue(stale.reason.contains("stale"))
+    }
+
+    @Test
+    fun `an unverified balance never makes an upgrade look affordable`() {
+        val row = WallCandidate(
+            id = "wall:wallx177:l18:c177:p5000000:gold",
+            level = 18,
+            price = 5_000_000L,
+            currency = "gold",
+            listIndex = 0,
+            confidence = 0.9f,
+            count = 177,
+            title = "Wall x 177",
+            state = WallRowState.IDENTIFIED
+        )
+
+        val unverified = WallAffordability.evaluate(
+            row,
+            5_000_000L,
+            null,
+            goldState = BalanceState.READABLE_BUT_UNVERIFIED
+        )
+
+        assertNull(unverified.affordable)
+        assertTrue(unverified.reason.contains("not independently verified"))
+    }
+
+    // ---- Round 4.5: open menu counters not clipped + CURRENCY_UNKNOWN + ResourceReading ----
+
+    @Test
+    fun `gold and elixir HUD left of Buildings & Heroes panel are never clipped by header bottom`() {
+        val page = listOf(
+            com.clahbot.ocr.OcrLine("Buildings & Heroes", com.clahbot.ocr.OcrBox(775, 15, 915, 25), emptyList()),
+            com.clahbot.ocr.OcrLine("5 105 597", com.clahbot.ocr.OcrBox(575, 19, 655, 29), emptyList()),
+            com.clahbot.ocr.OcrLine("1 029 197", com.clahbot.ocr.OcrBox(580, 51, 655, 61), emptyList()),
+            com.clahbot.ocr.OcrLine("Wall x 290", com.clahbot.ocr.OcrBox(762, 286, 832, 294), emptyList()),
+            com.clahbot.ocr.OcrLine("2 000 000", com.clahbot.ocr.OcrBox(895, 60, 966, 70), emptyList())
+        )
+        val wf = WallFrame(
+            observation = com.clahbot.game.ScreenObservation(
+                state = com.clahbot.game.GameState.UPGRADE_PANEL,
+                confidence = 0.9f,
+                frameWidth = 1024,
+                frameHeight = 460
+            ),
+            lines = page,
+            width = 1024,
+            height = 460,
+            capturedAtMillis = 42_000L,
+            classify = { box ->
+                when {
+                    box.centerY in 18..32 -> ResourceKind.GOLD
+                    box.centerY in 48..64 -> ResourceKind.ELIXIR
+                    else -> ResourceKind.GOLD
+                }
+            }
+        )
+
+        val reading = wf.counters()
+
+        assertEquals(5_105_597L, reading.gold)
+        assertEquals(1_029_197L, reading.elixir)
+        assertEquals("5 105 597", reading.goldDetail?.rawOcrText)
+        assertEquals("1 029 197", reading.elixirDetail?.rawOcrText)
+        assertEquals(42_000L, reading.goldDetail?.capturedAtMillis)
+        assertEquals(BalanceState.READABLE_BUT_UNVERIFIED, reading.goldDetail?.verificationState)
+    }
+
+    @Test
+    fun `unclassified counter numbers expose CURRENCY_UNKNOWN separately from missing text`() {
+        val page = listOf(line("4 501 599", 0.55f, 0.06f))
+
+        val reading = WallCounters.read(page, width, height, classifier(null), capturedAtMillis = 9_999L)
+
+        assertEquals(BalanceState.CURRENCY_UNKNOWN, reading.goldState())
+        assertEquals(BalanceState.CURRENCY_UNKNOWN, reading.elixirState())
+        assertTrue(reading.goldDetail?.failureReason?.contains("currency") == true)
+    }
 }

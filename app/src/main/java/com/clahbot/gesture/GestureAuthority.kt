@@ -73,7 +73,13 @@ data class GestureCommand(
 
     sealed class Kind {
         data class Tap(val box: ScreenBox) : Kind()
-        data class Swipe(val fromX: Int, val fromY: Int, val toX: Int, val toY: Int, val durationMs: Long) : Kind()
+        data class Swipe(
+            val fromX: Int,
+            val fromY: Int,
+            val toX: Int,
+            val toY: Int,
+            val durationMs: Long,
+        ) : Kind()
         data class Wait(val durationMs: Long) : Kind()
         object CancelAll : Kind()
         object GlobalBack : Kind()
@@ -126,6 +132,41 @@ class GestureAuthority {
      */
     @Volatile
     private var scanNavigationSession = 0L
+
+    /**
+     * Session id that currently holds a one-shot WALL-ENTRY navigation grant.
+     *
+     * The Buildings & Heroes menu may expose the walls as a single `Wall`
+     * navigation row rather than as `Wall x N` groups. Opening that screen is
+     * navigation, not wall selection or upgrade, so it gets its own one-shot
+     * token — separate from the Build-hammer grant, from the read-only scroll
+     * and from any future selection/confirmation grant. A grant here can only
+     * dispatch the exact wall-entry reason; it can never tap a wall row,
+     * Upgrade or Confirm.
+     */
+    @Volatile
+    private var wallEntryNavigationSession = 0L
+
+    /**
+     * One-shot WALL-ROW SELECTION grant (Round 4.2).
+     *
+     * Opening the list, scrolling it and reading it are all separate
+     * permissions. Selecting the approved wall is a transaction tap: it
+     * requires "Allow tapping" AND this fresh token, which is created
+     * immediately before the tap and consumed by the dispatch. A scan grant
+     * never implies it.
+     */
+    @Volatile
+    private var wallSelectionSession = 0L
+
+    /**
+     * One-shot UPGRADE CONFIRMATION grant (Round 4.2). Distinct from the
+     * selection grant on purpose: approving a row is not approving a spend.
+     * Created immediately before the confirm tap, consumed by the dispatch,
+     * and cleared by [cancelAll].
+     */
+    @Volatile
+    private var wallConfirmSession = 0L
 
     /** Holds exclusive screen ownership while a wall-upgrade transaction runs. */
     @Volatile
@@ -200,6 +241,20 @@ class GestureAuthority {
     }
 
     /**
+     * Grants one Wall-entry navigation tap to [sessionId]. The scanner calls
+     * this immediately before the tap and always releases it in a finally
+     * block, so the permission cannot outlive the navigation attempt.
+     */
+    fun beginWallEntryNavigation(sessionId: Long) {
+        wallEntryNavigationSession = sessionId
+    }
+
+    /** Releases the Wall-entry grant for [sessionId] (only that session). */
+    fun endWallEntryNavigation(sessionId: Long) {
+        if (wallEntryNavigationSession == sessionId) wallEntryNavigationSession = 0L
+    }
+
+    /**
      * True for the single Build-hammer tap Run now is allowed to send while
      * tapping is off. It requires the scoped navigation session, the exact
      * reason and the scanner's owner: it is not a general tap exception, it
@@ -211,6 +266,73 @@ class GestureAuthority {
             command.reason == SCAN_NAVIGATION_REASON &&
             command.sessionId != 0L &&
             command.sessionId == scanNavigationSession
+
+    /**
+     * True for the single `Wall` / `Walls` navigation-row tap that opens the
+     * wall screen. It is a distinct one-shot grant with its own reason; it
+     * cannot be used for a wall group, Upgrade, Confirm or Gem tap.
+     */
+    fun isWallEntryNavigation(command: GestureCommand): Boolean =
+        command.kind is GestureCommand.Kind.Tap &&
+            command.owner == SCAN_SCROLL_OWNER &&
+            command.reason == WALL_ENTRY_NAVIGATION_REASON &&
+            command.sessionId != 0L &&
+            command.sessionId == wallEntryNavigationSession
+
+    /**
+     * Grants one wall-row selection tap to [sessionId]. The runtime calls this
+     * immediately before the tap and releases it in a finally block; a
+     * successful dispatch also consumes it inside the authority.
+     */
+    fun beginWallSelection(sessionId: Long) {
+        wallSelectionSession = sessionId
+    }
+
+    /** Releases the selection grant for [sessionId] (only that session). */
+    fun endWallSelection(sessionId: Long) {
+        if (wallSelectionSession == sessionId) wallSelectionSession = 0L
+    }
+
+    /**
+     * Grants one upgrade-confirmation tap to [sessionId]. Separate from the
+     * selection grant: approving the row is not approving the spend.
+     */
+    fun beginWallConfirm(sessionId: Long) {
+        wallConfirmSession = sessionId
+    }
+
+    /** Releases the confirmation grant for [sessionId] (only that session). */
+    fun endWallConfirm(sessionId: Long) {
+        if (wallConfirmSession == sessionId) wallConfirmSession = 0L
+    }
+
+    /** True for a wall-row selection tap carrying the fresh selection grant. */
+    fun isWallSelection(command: GestureCommand): Boolean =
+        command.kind is GestureCommand.Kind.Tap &&
+            command.owner == WALL_TXN_OWNER &&
+            command.reason == WALL_SELECTION_REASON &&
+            command.sessionId != 0L &&
+            command.sessionId == wallSelectionSession
+
+    /** True for an upgrade-confirmation tap carrying the fresh confirm grant. */
+    fun isWallConfirm(command: GestureCommand): Boolean =
+        command.kind is GestureCommand.Kind.Tap &&
+            command.owner == WALL_TXN_OWNER &&
+            command.reason == WALL_CONFIRM_REASON &&
+            command.sessionId != 0L &&
+            command.sessionId == wallConfirmSession
+
+    /**
+     * Revokes every one-shot wall permission (scan navigation, wall entry,
+     * selection, confirmation). A profile change, a manual stop and a service
+     * teardown call this so no token can outlive the context that granted it.
+     */
+    fun revokeWallGrants() {
+        scanNavigationSession = 0L
+        wallEntryNavigationSession = 0L
+        wallSelectionSession = 0L
+        wallConfirmSession = 0L
+    }
 
     /**
      * True when the command belongs to the wall pipeline (Auto Walls scan,
@@ -238,6 +360,34 @@ class GestureAuthority {
         pending.clear()
         exclusiveOwner = null
         wallTxnId = null
+        // Navigation and transaction grants die with the run: a cancel, a
+        // profile change or a restart must never leave a one-shot tap armed for
+        // a later frame.
+        revokeWallGrants()
+    }
+
+    /**
+     * Stops queued wall-pipeline gestures, revokes all one-shot wall grants and
+     * releases exclusive wall ownership without cancelling an unrelated macro
+     * that may be paused on standby. Any gesture currently in flight with the OS
+     * is left to finish safely while future dispatches are blocked immediately.
+     */
+    fun cancelWallWork(sessionId: Long? = null) {
+        val iterator = pending.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, cmd) = iterator.next()
+            if (isWallPipeline(cmd)) {
+                cmd.cancelToken.cancel()
+                iterator.remove()
+            }
+        }
+        if (sessionId != null) {
+            endWallTxn(sessionId)
+        } else {
+            endWallTxn()
+        }
+        setAllowWallTapping(false)
+        revokeWallGrants()
     }
 
     /** Cancel a single pending transaction. */
@@ -348,9 +498,26 @@ class GestureAuthority {
         if (!allowWallTapping && isWallPipeline(command) &&
             !isScanScroll(command) &&
             !isScanNavigation(command) &&
+            !isWallEntryNavigation(command) &&
             command.priority != GesturePriority.RECOVERY) {
             return PreflightResult.Blocked(
                 "allow tapping is off: only the wall-list scan scroll may touch the screen"
+            )
+        }
+
+        // 4.6 Wall transaction taps are one-shot and scoped (Round 4.2).
+        // Even with "Allow tapping" ON, selecting a row or confirming a spend is
+        // only legal when the runtime created the matching fresh grant right
+        // before it. Scan, scroll and navigation grants never imply either of
+        // them, and the dispatch consumes the grant so it cannot be replayed.
+        if (command.owner == WALL_TXN_OWNER &&
+            command.kind is GestureCommand.Kind.Tap &&
+            (command.reason == WALL_SELECTION_REASON || command.reason == WALL_CONFIRM_REASON) &&
+            !isWallSelection(command) &&
+            !isWallConfirm(command)
+        ) {
+            return PreflightResult.Blocked(
+                "no fresh one-shot grant for ${command.reason}"
             )
         }
 
@@ -467,7 +634,12 @@ class GestureAuthority {
                         GestureResult.Failed("blocked: ${preflight.reason}")
                     }
                     PreflightResult.Allowed -> {
-                        dispatchLocked(command)
+                        val result = dispatchLocked(command)
+                        // A one-shot wall grant is spent by its dispatch, even
+                        // when the system refused the gesture: it may never be
+                        // replayed against a later frame.
+                        consumeWallGrant(command)
+                        result
                     }
                 }
             }
@@ -482,6 +654,14 @@ class GestureAuthority {
             authorityHash = System.identityHashCode(this)
         )
         return result
+    }
+
+    private fun consumeWallGrant(command: GestureCommand) {
+        if (command.kind !is GestureCommand.Kind.Tap) return
+        when (command.reason) {
+            WALL_SELECTION_REASON -> endWallSelection(command.sessionId)
+            WALL_CONFIRM_REASON -> endWallConfirm(command.sessionId)
+        }
     }
 
     private suspend fun dispatchLocked(command: GestureCommand): GestureResult {
@@ -517,21 +697,22 @@ class GestureAuthority {
         inFlight = command.transactionId
         try {
             val timeoutMs = (when (command.kind) {
-                is GestureCommand.Kind.Swipe -> command.kind.durationMs.coerceAtLeast(1L) + 2_000L
+                is GestureCommand.Kind.Swipe ->
+                    command.kind.durationMs.coerceAtLeast(1L) + 2_000L
                 else -> 2_000L
             }) + command.extraTimeoutMs
 
-            val deferred = CompletableDeferred<Boolean>()
+            val deferred = CompletableDeferred<String?>()
             val callback = object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     // Only complete if not already cancelled/timed out.
                     if (!command.cancelToken.isCancelled) {
-                        deferred.complete(true)
+                        deferred.complete(null)
                     }
                 }
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     if (!command.cancelToken.isCancelled) {
-                        deferred.complete(false)
+                        deferred.complete("accessibility GestureResultCallback.onCancelled")
                     }
                 }
             }
@@ -542,15 +723,19 @@ class GestureAuthority {
             }
 
             val accepted = service.dispatchGesture(description, callback, null)
-            if (!accepted) deferred.complete(false)
+            if (!accepted) {
+                return GestureResult.Failed("accessibility dispatchGesture returned false (service busy or unsupported)")
+            }
 
-            val timedResult = withTimeoutOrNull(timeoutMs) { deferred.await() }
+            val timedOutcome = withTimeoutOrNull(timeoutMs) {
+                val failure = deferred.await()
+                failure ?: "ok"
+            }
 
-            return when (timedResult) {
-                true -> GestureResult.Completed
-                false -> GestureResult.Failed("gesture not accepted by system")
-                null -> GestureResult.Failed("gesture timed out")
-                else -> GestureResult.Failed("unexpected result")
+            return when (timedOutcome) {
+                "ok" -> GestureResult.Completed
+                null -> GestureResult.Failed("gesture timed out after ${timeoutMs}ms")
+                else -> GestureResult.Failed(timedOutcome)
             }
         } catch (e: CancellationException) {
             return GestureResult.Cancelled
@@ -610,6 +795,23 @@ class GestureAuthority {
         const val SCAN_NAVIGATION_REASON = "scan-open-build-menu"
 
         /**
+         * Exact reason of the one-shot `Wall` / `Walls` navigation-row tap that
+         * opens the wall screen. It is a third, distinct navigation permission:
+         * it cannot be used for the Build hammer, for a list scroll, or for a
+         * wall selection / Upgrade / Confirm tap.
+         */
+        const val WALL_ENTRY_NAVIGATION_REASON = "scan-open-wall-list"
+
+        /** Owner of the wall transaction taps (row selection and confirmation). */
+        const val WALL_TXN_OWNER = "AutoWallsRuntime"
+
+        /** Exact reason of the wall-row selection tap (one-shot grant). */
+        const val WALL_SELECTION_REASON = "wall-select-row"
+
+        /** Exact reason of the upgrade-confirmation tap (one-shot grant). */
+        const val WALL_CONFIRM_REASON = "wall-confirm-upgrade"
+
+        /**
          * Owners that belong to the wall pipeline. A command from one of them
          * is subject to the Allow-Tapping-OFF rule at the dispatch point.
          */
@@ -651,7 +853,7 @@ class GestureAuthority {
 
 // ==================== internal helpers ====================
 
-private fun GestureCommand.Kind.toGestureDescription(): GestureDescription {
+internal fun GestureCommand.Kind.toGestureDescription(): GestureDescription {
     val builder = GestureDescription.Builder()
     val path = Path()
     when (this) {
@@ -661,9 +863,12 @@ private fun GestureCommand.Kind.toGestureDescription(): GestureDescription {
             builder.addStroke(GestureDescription.StrokeDescription(path, 0L, 40L))
         }
         is GestureCommand.Kind.Swipe -> {
+            val dragMs = durationMs.coerceAtLeast(1L)
             path.moveTo(fromX.toFloat(), fromY.toFloat())
             path.lineTo(toX.toFloat(), toY.toFloat())
-            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L)))
+            // One single-stroke drag with willContinue disabled: adding an un-dispatched
+            // continueStroke() to a single GestureDescription fails Android's accessibility validator.
+            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, dragMs))
         }
         else -> throw IllegalArgumentException("non-screen-touching kind: $this")
     }

@@ -43,14 +43,24 @@ data class AuthorizationDecision(
 data class UpgradeAuthorizationRequest(
     /** Report and live-session identity accepted together by the repository. */
     val evidence: VillageLiveScanEvidence,
+    /**
+     * Internal, stable identity of the selected imported profile (the stored
+     * normalized tag). This — not the optional OCR check — is what binds the
+     * request to the planned village.
+     */
+    val profileId: String,
     /** The exact row the caller intends to tap. */
     val candidate: WallCandidate,
     /** Priority queue computed from the same profile and scan. */
     val plan: WallQueuePlan,
     /** Live-vs-profile reconciliation computed from the same scan. */
     val reconciliation: VillageReconciliation? = null,
+    /**
+     * Optional "last tag check" telemetry for the profile card. It is retained
+     * so a mismatch can be shown, but it never authorizes or blocks a tap.
+     */
     val verification: ProfileVerification,
-    /** Tag of the profile the session was started with (may equal [verification]'s). */
+    /** Tag of the profile the session was started with (telemetry only). */
     val sessionProfileTag: String?,
     /** User confirmed a free regular builder; never inferred. */
     val buildersConfirmed: Boolean,
@@ -109,31 +119,22 @@ object WallUpgradeAuthorization {
         val currency = row.currency.lowercase(Locale.US)
 
         // --- profile identity -------------------------------------------------
-        val activeTag = PlayerTags.normalize(request.verification.activeTag)
-        val sessionTag = PlayerTags.normalize(request.sessionProfileTag)
+        // Round 4.2: identity is the internal profile id, not the optional
+        // player-tag OCR. A failed or mismatched tag check is display telemetry
+        // and must never authorize or block a tap.
+        val profileId = PlayerTags.normalize(request.profileId)
         val planTag = PlayerTags.normalize(plan.villageTag)
 
         check(
             "profile selected",
-            activeTag != null,
-            if (activeTag != null) "active profile $activeTag" else "no imported profile selected",
-        )
-        check(
-            "profile verified",
-            request.verification.authorizesSession,
-            request.verification.label,
+            profileId != null,
+            if (profileId != null) "active profile $profileId" else "no imported profile selected",
         )
         check(
             "profile matches plan",
-            activeTag != null && planTag != null && activeTag == planTag,
-            if (activeTag == planTag) "active profile is the planned village"
-            else "active profile $activeTag is not the planned village $planTag",
-        )
-        check(
-            "session tag matches plan",
-            sessionTag != null && planTag != null && sessionTag == planTag,
-            if (sessionTag == planTag) "session started on the planned village"
-            else "session profile $sessionTag is not the planned village $planTag",
+            profileId != null && planTag != null && profileId == planTag,
+            if (profileId == planTag) "active profile is the planned village"
+            else "active profile $profileId is not the planned village $planTag",
         )
 
         // --- scan/frame binding ----------------------------------------------

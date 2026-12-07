@@ -222,4 +222,73 @@ class AllowTappingGateTest {
 
         GestureAuthority.replaceShared(null)
     }
+
+    // ---- Round 4.2: the Wall-entry navigation grant ------------------------
+
+    private fun wallEntryTap(sessionId: Long = 42L, transactionId: Long = 11L) =
+        GestureCommand(
+            kind = GestureCommand.Kind.Tap(ScreenBox(700, 300, 900, 340)),
+            sessionId = sessionId,
+            transactionId = transactionId,
+            frameHash = "",
+            captureTimestampMillis = 0L,
+            expiresAtMillis = System.currentTimeMillis() + 10_000,
+            priority = GesturePriority.SHARED,
+            screenOwnership = ScreenOwnership.SHARED,
+            cancelToken = CancelToken(),
+            owner = GestureAuthority.SCAN_SCROLL_OWNER,
+            reason = GestureAuthority.WALL_ENTRY_NAVIGATION_REASON
+        )
+
+    @Test
+    fun `the wall-entry tap is allowed only while its own grant is held`() = runBlocking {
+        val authority = authority()
+        val command = wallEntryTap()
+
+        assertTrue(
+            "without the grant the Wall-entry tap is refused",
+            authority.preflightCheck(command, observation()) is PreflightResult.Blocked
+        )
+
+        authority.beginWallEntryNavigation(42L)
+        assertEquals(
+            "the scoped grant allows exactly the Wall-entry navigation tap",
+            PreflightResult.Allowed,
+            authority.preflightCheck(command, observation())
+        )
+
+        authority.endWallEntryNavigation(42L)
+        assertTrue(
+            "the grant is one-shot and dies when released",
+            authority.preflightCheck(command, observation()) is PreflightResult.Blocked
+        )
+    }
+
+    @Test
+    fun `the Build navigation grant never authorises the Wall-entry tap`() = runBlocking {
+        val authority = authority()
+
+        authority.beginScanNavigation(42L)
+        try {
+            assertTrue(
+                "the Build grant must not cover the Wall entry",
+                authority.preflightCheck(wallEntryTap(), observation()) is PreflightResult.Blocked
+            )
+        } finally {
+            authority.endScanNavigation(42L)
+        }
+    }
+
+    @Test
+    fun `cancelAll kills a pending wall-entry grant`() = runBlocking {
+        val authority = authority()
+
+        authority.beginWallEntryNavigation(42L)
+        authority.cancelAll()
+
+        assertTrue(
+            "a cancel must never leave a one-shot navigation tap armed",
+            authority.preflightCheck(wallEntryTap(), observation()) is PreflightResult.Blocked
+        )
+    }
 }

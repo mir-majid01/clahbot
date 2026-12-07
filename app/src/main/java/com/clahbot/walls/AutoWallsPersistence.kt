@@ -190,6 +190,63 @@ class AutoWallsRepository internal constructor(
         historyFile.delete()
     }
 
+    /**
+     * Round 4.4 Stage 7: what a "clear scan history" actually removed.
+     *
+     * The flags say what was there, so the UI can report honestly instead of
+     * claiming a clean-up that had nothing to clean.
+     */
+    data class ClearedScanHistory(
+        /** The last scan report (its row summary and stale candidates). */
+        val removedScan: Boolean,
+        /** The recorded upgrade outcomes. */
+        val removedOutcomes: Boolean,
+        /** The builder reading retained from the last scan. */
+        val removedBuilderReading: Boolean,
+        /** The interrupted-run snapshot of the last run. */
+        val removedRun: Boolean,
+    ) {
+        val anything: Boolean
+            get() = removedScan || removedOutcomes || removedBuilderReading || removedRun
+    }
+
+    /**
+     * Round 4.4 Stage 7: clears the scan history and everything derived from
+     * the last scan.
+     *
+     * Removed:
+     *  - the last scan report (the wall rows, the summary and the stale
+     *    candidates that were carried into the panel);
+     *  - the recorded upgrade outcomes;
+     *  - the builder reading retained from that scan;
+     *  - the interrupted-run snapshot, so the next start does not resurrect a
+     *    failed outcome into the freshly cleared history.
+     *
+     * Preserved:
+     *  - the configuration, including the currency preference and the smart
+     *    currency choice;
+     *  - the trigger settings and their counters (macro data);
+     *  - the imported village profiles — they live in their own repository and
+     *    are never touched here.
+     *
+     * The caller must make sure no scan or upgrade is running: this method
+     * only removes files, it cannot stop a live run.
+     */
+    @Synchronized
+    fun clearScanHistory(): ClearedScanHistory {
+        val cleared = ClearedScanHistory(
+            removedScan = scanFile.exists(),
+            removedOutcomes = historyFile.exists(),
+            removedBuilderReading = builderFile.exists(),
+            removedRun = runFile.exists(),
+        )
+        scanFile.delete()
+        historyFile.delete()
+        builderFile.delete()
+        runFile.delete()
+        return cleared
+    }
+
     // ---- last scan (read-only diagnostics, Phase 1 UI) ---------------------
 
     /**
@@ -351,8 +408,14 @@ class AutoWallsRepository internal constructor(
         val customOrder: List<String>? = null,
         val currency: String? = null,
         val minConfidence: Float? = null,
+        /** Round 4.4 Stage 6: the currency preference; absent in older files. */
+        val preferredCurrency: String? = null,
+        /** Round 4.4 Stage 6: the automatic currency choice; absent in older files. */
+        val smartCurrency: Boolean? = null,
         val maxScrolls: Int? = null,
         val allowTapping: Boolean = false,
+        /** Upgrade mode (ONE_WALL default vs BUDGET_MODE); absent in older files. */
+        val upgradeMode: String? = null,
         override val schemaVersion: Int = 0
     ) : StoredFile {
         fun toConfig(): AutoWallsConfig = AutoWallsConfig(
@@ -362,7 +425,9 @@ class AutoWallsRepository internal constructor(
                 customOrder = customOrder.orEmpty()
                     .mapNotNull { name -> name.enumOrNull<WallCriterion>() },
                 currency = currency.enumOr(WallCurrency.BOTH),
-                minConfidence = (minConfidence ?: 0.6f).coerceIn(0f, 1f)
+                minConfidence = (minConfidence ?: 0.6f).coerceIn(0f, 1f),
+                preferredCurrency = preferredCurrency.enumOr(WallPreferredCurrency.BOTH_AUTOMATIC),
+                smartCurrency = smartCurrency ?: false
             ),
             // UI switch state: stored so the overlay can display it. This is
             // NOT the dispatch gate — the single gate source is the parameter
@@ -372,7 +437,8 @@ class AutoWallsRepository internal constructor(
             // always begins with tapping off.
             allowTapping = allowTapping,
             // Corrupt values must not turn into endless scrolling.
-            maxScrolls = (maxScrolls ?: 4).coerceIn(0, 20)
+            maxScrolls = (maxScrolls ?: 4).coerceIn(0, 20),
+            upgradeMode = upgradeMode.enumOr(WallUpgradeMode.ONE_WALL),
         )
 
         companion object {
@@ -382,8 +448,11 @@ class AutoWallsRepository internal constructor(
                 customOrder = config.selection.customOrder.map { it.name },
                 currency = config.selection.currency.name,
                 minConfidence = config.selection.minConfidence,
+                preferredCurrency = config.selection.preferredCurrency.name,
+                smartCurrency = config.selection.smartCurrency,
                 maxScrolls = config.maxScrolls,
                 allowTapping = config.allowTapping,
+                upgradeMode = config.upgradeMode.name,
                 schemaVersion = SCHEMA_VERSION
             )
         }
@@ -418,7 +487,11 @@ class AutoWallsRepository internal constructor(
                     elixirReserve = state.config.elixirReserve,
                     cooldownMillis = state.config.cooldownMillis,
                     maxUpgradesPerSession = state.config.maxUpgradesPerSession,
-                    maxUpgradesPerRun = state.config.maxUpgradesPerRun
+                    maxUpgradesPerRun = state.config.maxUpgradesPerRun,
+                    maxGoldSpendPerRun = state.config.maxGoldSpendPerRun,
+                    maxElixirSpendPerRun = state.config.maxElixirSpendPerRun,
+                    useAllAvailableAboveReserves = state.config.useAllAvailableAboveReserves,
+                    maxTotalSpendPerRun = state.config.maxTotalSpendPerRun,
                 ),
                 counters = StoredTriggerCounters(
                     attacksSinceVerified = state.counters.attacksSinceVerified,
@@ -438,7 +511,11 @@ class AutoWallsRepository internal constructor(
         val elixirReserve: Long? = null,
         val cooldownMillis: Long? = null,
         val maxUpgradesPerSession: Int? = null,
-        val maxUpgradesPerRun: Int? = null
+        val maxUpgradesPerRun: Int? = null,
+        val maxGoldSpendPerRun: Long? = null,
+        val maxElixirSpendPerRun: Long? = null,
+        val useAllAvailableAboveReserves: Boolean? = null,
+        val maxTotalSpendPerRun: Long? = null,
     ) {
         fun toConfig() = WallTriggerConfig(
             attacksBetweenUpgrades = (attacksBetweenUpgrades ?: 10).coerceAtLeast(0),
@@ -448,7 +525,11 @@ class AutoWallsRepository internal constructor(
             elixirReserve = (elixirReserve ?: 1_000_000L).coerceAtLeast(0L),
             cooldownMillis = (cooldownMillis ?: 0L).coerceAtLeast(0L),
             maxUpgradesPerSession = maxUpgradesPerSession?.takeIf { it >= 0 },
-            maxUpgradesPerRun = maxUpgradesPerRun?.takeIf { it >= 0 }
+            maxUpgradesPerRun = maxUpgradesPerRun?.takeIf { it >= 0 },
+            maxGoldSpendPerRun = maxGoldSpendPerRun?.takeIf { it >= 0L },
+            maxElixirSpendPerRun = maxElixirSpendPerRun?.takeIf { it >= 0L },
+            useAllAvailableAboveReserves = useAllAvailableAboveReserves ?: false,
+            maxTotalSpendPerRun = maxTotalSpendPerRun?.takeIf { it >= 0L },
         )
     }
 
@@ -481,11 +562,24 @@ class AutoWallsRepository internal constructor(
         val strategy: String? = null,
         val currency: String? = null,
         val minConfidence: Float? = null,
+        /** Round 4.4 Stage 6 currency preference; absent in older files. */
+        val preferredCurrency: String? = null,
+        /** Round 4.4 Stage 6 automatic currency choice; absent in older files. */
+        val smartCurrency: Boolean? = null,
+        /** Round 4.4 Stage 6: the currency the strategy chose (null = none). */
+        val currencyPreference: String? = null,
+        /** Round 4.4 Stage 6: why that currency was chosen. */
+        val currencyReason: String? = null,
         val allowTapping: Boolean = false,
         val goldBalance: Long? = null,
         val elixirBalance: Long? = null,
         val goldStale: Boolean = false,
         val elixirStale: Boolean = false,
+        /** Round 4.4 Stage 2 balance state names; absent in older files. */
+        val goldState: String? = null,
+        val elixirState: String? = null,
+        val goldStateReason: String? = null,
+        val elixirStateReason: String? = null,
         val viewports: Int = 0,
         val bottomReached: Boolean = false,
         val scanNote: String? = null,
@@ -513,57 +607,123 @@ class AutoWallsRepository internal constructor(
         val scanId: Long = 0L,
         /** Active player tag when the scan ran; null in files written before it. */
         val profileTag: String? = null,
+        /** Serialized [ScanOutcome] name; null in files written before Round 4.9. */
+        val outcome: String? = null,
         override val schemaVersion: Int = 0
     ) : StoredFile {
-        fun toReport(): AutoWallsScanReport = AutoWallsScanReport(
-            at = at,
-            foregroundPackage = foregroundPackage,
-            gameForeground = gameForeground,
-            captured = captured,
-            frameWidth = frameWidth.coerceAtLeast(0),
-            frameHeight = frameHeight.coerceAtLeast(0),
-            lineCount = lineCount.coerceAtLeast(0),
-            screenState = screenState.orEmpty(),
-            screenConfidence = (screenConfidence ?: 0f).coerceIn(0f, 1f),
-            candidates = candidates.orEmpty().take(MAX_SCAN_ROWS)
-                .mapNotNull { it.toCandidate() },
-            eligible = eligible.orEmpty().take(MAX_SCAN_ROWS)
-                .mapNotNull { it.toCandidate() },
-            selected = selected?.toCandidate(),
-            reason = reason,
-            strategy = strategy.enumOr(WallSelectionStrategy.CHEAPEST_FIRST),
-            currency = currency.enumOr(WallCurrency.BOTH),
-            minConfidence = (minConfidence ?: 0.6f).coerceIn(0f, 1f),
-            // A stored report must never claim it unlocked tapping.
-            allowTapping = false,
-            // A negative stored balance is garbage, never a real reading.
-            goldBalance = goldBalance?.takeIf { it >= 0L },
-            elixirBalance = elixirBalance?.takeIf { it >= 0L },
-            // Stale is only believable when there is a value to carry.
-            goldStale = goldStale && goldBalance != null && goldBalance >= 0L,
-            elixirStale = elixirStale && elixirBalance != null && elixirBalance >= 0L,
-            viewports = viewports.coerceAtLeast(0),
-            bottomReached = bottomReached,
-            scanNote = scanNote,
-            builderDetected = builderDetected,
-            builderStatus = builderStatus.orEmpty(),
-            builderFree = builderFree?.takeIf { it >= 0 },
-            builderTotal = builderTotal?.takeIf { it >= 0 },
-            builderBusy = builderBusy?.takeIf { it >= 0 },
-            builderGoblinOffer = builderGoblinOffer,
-            builderGoblinKnown = builderGoblinKnown,
-            builderApprentice = builderApprentice,
-            builderBob = builderBob,
-            builderConfidence = (builderConfidence ?: 0f).coerceIn(0f, 1f),
-            builderEvidence = builderEvidence.orEmpty(),
-            builderAge = builderAge.orEmpty(),
-            selectedAffordable = selectedAffordable,
-            selectedAffordability = selectedAffordability.orEmpty(),
-            // 0 marks a report built outside a gate-owning scan, or a scan
-            // written by an older build (conflict C8).
-            scanId = scanId,
-            profileTag = profileTag
-        )
+        fun toReport(): AutoWallsScanReport {
+            val storedSelected = selected?.toCandidate()
+            val goldOk = goldBalance != null && goldBalance >= 0L
+            val elixirOk = elixirBalance != null && elixirBalance >= 0L
+            // Round 4.4 Stage 2: a file written before states existed cannot
+            // prove its balance was independently verified, so it loads as
+            // unverified (or stale when the old stale flag was set). That is
+            // fail-closed: the user re-scans instead of authorizing from an
+            // unverifiable old reading.
+            val goldStateLoaded = goldState.enumOrNull<BalanceState>() ?: when {
+                !goldOk -> BalanceState.UNREADABLE
+                goldStale -> BalanceState.STALE
+                else -> BalanceState.READABLE_BUT_UNVERIFIED
+            }
+            val elixirStateLoaded = elixirState.enumOrNull<BalanceState>() ?: when {
+                !elixirOk -> BalanceState.UNREADABLE
+                elixirStale -> BalanceState.STALE
+                else -> BalanceState.READABLE_BUT_UNVERIFIED
+            }
+            val selectedState = when (storedSelected?.currency) {
+                "gold" -> goldStateLoaded
+                "elixir" -> elixirStateLoaded
+                else -> BalanceState.CURRENCY_UNKNOWN
+            }
+            // Never carry a positive affordability verdict from a file whose
+            // balance cannot be proven live and verified.
+            val storedAffordable = selectedAffordable?.takeIf { selectedState.authorizes }
+            val storedAffordability = if (selectedAffordable != null && !selectedState.authorizes) {
+                when (selectedState) {
+                    BalanceState.STALE ->
+                        "the stored balance is stale - affordability unknown; scan again"
+                    BalanceState.READABLE_BUT_UNVERIFIED ->
+                        "the stored balance was not independently verified - affordability " +
+                            "unknown; scan again"
+                    BalanceState.UNREADABLE ->
+                        "the stored balance is unreadable - affordability unknown; scan again"
+                    BalanceState.CURRENCY_UNKNOWN ->
+                        "the stored wall's payment currency is unknown - affordability unknown"
+                    BalanceState.READABLE_AND_VERIFIED -> selectedAffordability.orEmpty()
+                }
+            } else {
+                selectedAffordability.orEmpty()
+            }
+            return AutoWallsScanReport(
+                at = at,
+                foregroundPackage = foregroundPackage,
+                gameForeground = gameForeground,
+                captured = captured,
+                frameWidth = frameWidth.coerceAtLeast(0),
+                frameHeight = frameHeight.coerceAtLeast(0),
+                lineCount = lineCount.coerceAtLeast(0),
+                screenState = screenState.orEmpty(),
+                screenConfidence = (screenConfidence ?: 0f).coerceIn(0f, 1f),
+                candidates = candidates.orEmpty().take(MAX_SCAN_ROWS)
+                    .mapNotNull { it.toCandidate() },
+                eligible = eligible.orEmpty().take(MAX_SCAN_ROWS)
+                    .mapNotNull { it.toCandidate() },
+                selected = storedSelected,
+                reason = reason,
+                strategy = strategy.enumOr(WallSelectionStrategy.CHEAPEST_FIRST),
+                currency = currency.enumOr(WallCurrency.BOTH),
+                minConfidence = (minConfidence ?: 0.6f).coerceIn(0f, 1f),
+                preferredCurrency = preferredCurrency.enumOr(WallPreferredCurrency.BOTH_AUTOMATIC),
+                smartCurrency = smartCurrency ?: false,
+                // "Both" is a filter, never a preference: a stored file that
+                // carries it is read as "no preference".
+                currencyPreference = currencyPreference.enumOrNull<WallCurrency>()
+                    ?.takeIf { it != WallCurrency.BOTH },
+                currencyReason = currencyReason.orEmpty(),
+                // A stored report must never claim it unlocked tapping.
+                allowTapping = false,
+                // A negative stored balance is garbage, never a real reading.
+                goldBalance = goldBalance?.takeIf { it >= 0L },
+                elixirBalance = elixirBalance?.takeIf { it >= 0L },
+                // Stale is only believable when there is a value to carry.
+                goldStale = goldStale && goldOk,
+                elixirStale = elixirStale && elixirOk,
+                goldState = goldStateLoaded,
+                elixirState = elixirStateLoaded,
+                goldStateReason = goldStateReason.orEmpty(),
+                elixirStateReason = elixirStateReason.orEmpty(),
+                viewports = viewports.coerceAtLeast(0),
+                bottomReached = bottomReached,
+                scanNote = scanNote,
+                builderDetected = builderDetected,
+                builderStatus = builderStatus.orEmpty(),
+                builderFree = builderFree?.takeIf { it >= 0 },
+                builderTotal = builderTotal?.takeIf { it >= 0 },
+                builderBusy = builderBusy?.takeIf { it >= 0 },
+                builderGoblinOffer = builderGoblinOffer,
+                builderGoblinKnown = builderGoblinKnown,
+                builderApprentice = builderApprentice,
+                builderBob = builderBob,
+                builderConfidence = (builderConfidence ?: 0f).coerceIn(0f, 1f),
+                builderEvidence = builderEvidence.orEmpty(),
+                builderAge = builderAge.orEmpty(),
+                selectedAffordable = storedAffordable,
+                selectedAffordability = storedAffordability,
+                // 0 marks a report built outside a gate-owning scan, or a scan
+                // written by an older build (conflict C8).
+                scanId = scanId,
+                profileTag = profileTag,
+                outcome = loadedOutcome(
+                    outcome = outcome,
+                    captured = captured,
+                    viewports = viewports.coerceAtLeast(0),
+                    bottomReached = bottomReached,
+                    candidates = candidates.orEmpty().take(MAX_SCAN_ROWS)
+                        .mapNotNull { it.toCandidate() },
+                    scanNote = scanNote
+                )
+            )
+        }
 
         companion object {
             fun from(report: AutoWallsScanReport) = StoredScan(
@@ -583,11 +743,19 @@ class AutoWallsRepository internal constructor(
                 strategy = report.strategy.name,
                 currency = report.currency.name,
                 minConfidence = report.minConfidence,
+                preferredCurrency = report.preferredCurrency.name,
+                smartCurrency = report.smartCurrency,
+                currencyPreference = report.currencyPreference?.name,
+                currencyReason = report.currencyReason,
                 allowTapping = report.allowTapping,
                 goldBalance = report.goldBalance,
                 elixirBalance = report.elixirBalance,
                 goldStale = report.goldStale,
                 elixirStale = report.elixirStale,
+                goldState = report.goldState.name,
+                elixirState = report.elixirState.name,
+                goldStateReason = report.goldStateReason,
+                elixirStateReason = report.elixirStateReason,
                 viewports = report.viewports,
                 bottomReached = report.bottomReached,
                 scanNote = report.scanNote,
@@ -607,8 +775,36 @@ class AutoWallsRepository internal constructor(
                 selectedAffordability = report.selectedAffordability,
                 scanId = report.scanId,
                 profileTag = report.profileTag,
+                outcome = report.outcome.name,
                 schemaVersion = SCHEMA_VERSION
             )
+        }
+
+        private fun loadedOutcome(
+            outcome: String?,
+            captured: Boolean,
+            viewports: Int,
+            bottomReached: Boolean,
+            candidates: List<WallCandidate>,
+            scanNote: String?
+        ): ScanOutcome {
+            outcome.enumOrNull<ScanOutcome>()?.let { return it }
+            if (!captured || viewports <= 0) return ScanOutcome.BOTTOM_UNCONFIRMED
+            if (scanNote?.contains("screen changed") == true ||
+                scanNote?.contains("safety abort") == true
+            ) {
+                return ScanOutcome.SCREEN_ABORT
+            }
+            val hasIdentified = candidates.any { it.state == WallRowState.IDENTIFIED }
+            return when {
+                hasIdentified && bottomReached -> ScanOutcome.ROWS_DETECTED
+                hasIdentified -> ScanOutcome.PARTIAL_SCAN
+                candidates.isNotEmpty() -> ScanOutcome.WALL_LIKE_UNCERTAIN
+                bottomReached -> ScanOutcome.VERIFIED_EMPTY
+                scanNote?.contains("proved nothing") == true ||
+                    scanNote?.contains("no usable evidence") == true -> ScanOutcome.UNREADABLE
+                else -> ScanOutcome.BOTTOM_UNCONFIRMED
+            }
         }
     }
 

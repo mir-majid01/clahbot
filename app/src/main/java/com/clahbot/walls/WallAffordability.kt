@@ -36,8 +36,17 @@ object WallAffordability {
      *   eligible (then affordability is not a property of anything).
      * @param gold live gold counter, or null when it could not be read.
      * @param elixir live elixir counter, or null when it could not be read.
+     * @param goldState Round 4.4 Stage 2: how the gold value was read. A stale
+     *   or single-sample value never authorizes spending.
+     * @param elixirState the same for elixir.
      */
-    fun evaluate(candidate: WallCandidate?, gold: Long?, elixir: Long?): Result {
+    fun evaluate(
+        candidate: WallCandidate?,
+        gold: Long?,
+        elixir: Long?,
+        goldState: BalanceState = BalanceState.READABLE_AND_VERIFIED,
+        elixirState: BalanceState = BalanceState.READABLE_AND_VERIFIED
+    ): Result {
         if (candidate == null) {
             return Result(null, null, "no candidate selected")
         }
@@ -50,8 +59,39 @@ object WallAffordability {
             "elixir" -> elixir
             else -> null
         }
+        val label = if (currency == "gold" || currency == "elixir") currency else "currency"
+        val state = when (currency) {
+            "gold" -> goldState
+            "elixir" -> elixirState
+            else -> BalanceState.CURRENCY_UNKNOWN
+        }
+        // Round 4.4 Stage 2: a stale or unverified reading is not evidence that
+        // the account can pay. The reason names the real defect instead of
+        // pretending the counter was unreadable.
+        if (state == BalanceState.STALE) {
+            return Result(
+                null,
+                null,
+                "$label balance is stale from an earlier frame - affordability unknown, " +
+                    "not assumed affordable"
+            )
+        }
+        if (state == BalanceState.READABLE_BUT_UNVERIFIED) {
+            return Result(
+                null,
+                null,
+                "$label balance was read once and not independently verified - " +
+                    "affordability unknown"
+            )
+        }
+        if (state == BalanceState.CURRENCY_UNKNOWN) {
+            return Result(
+                null,
+                null,
+                "the selected wall's payment currency is unknown - affordability unknown"
+            )
+        }
         if (balance == null) {
-            val label = if (currency == "gold" || currency == "elixir") currency else "currency"
             return Result(
                 null,
                 null,
@@ -80,8 +120,10 @@ object WallAffordability {
         rows: List<WallCandidate>,
         gold: Long?,
         elixir: Long?,
+        goldState: BalanceState = BalanceState.READABLE_AND_VERIFIED,
+        elixirState: BalanceState = BalanceState.READABLE_AND_VERIFIED,
     ): Map<String, Result> = rows.associate { row ->
-        row.id to evaluate(row, gold, elixir)
+        row.id to evaluate(row, gold, elixir, goldState, elixirState)
     }
 
     private fun price(value: Long): String = String.format(Locale.US, "%,d", value)

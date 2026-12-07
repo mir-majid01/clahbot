@@ -383,6 +383,8 @@ class VillageLedgerIntegrityTest {
         screenConfidence = 0.9f,
         candidates = candidates,
         selected = candidates.firstOrNull(),
+        goldBalance = 9_000_000L,
+        elixirBalance = 9_000_000L,
         scanId = 11L,
         profileTag = tag,
         bottomReached = true,

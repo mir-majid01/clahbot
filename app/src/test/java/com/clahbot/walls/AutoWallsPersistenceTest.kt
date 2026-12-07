@@ -104,6 +104,22 @@ class AutoWallsPersistenceTest {
     }
 
     @Test
+    fun `the currency preference round-trips through the stored config`() {
+        repository().saveConfig(
+            AutoWallsConfig(
+                enabled = true,
+                selection = WallSelectionConfig(
+                    preferredCurrency = WallPreferredCurrency.ELIXIR_FIRST,
+                    smartCurrency = true
+                )
+            )
+        )
+        val loaded = repository().loadConfig()
+        assertEquals(WallPreferredCurrency.ELIXIR_FIRST, loaded.selection.preferredCurrency)
+        assertTrue(loaded.selection.smartCurrency)
+    }
+
+    @Test
     fun `C6 a restart clears the persisted tapping confirmation`() {
         // Round 3.5 conflict C6: after an app restart the user must re-confirm
         // the two-step switch — a persisted allowTapping=true must never be
@@ -196,6 +212,72 @@ class AutoWallsPersistenceTest {
             0L,
             loaded!!.scanId
         )
+    }
+
+    @Test
+    fun `the balance states survive the disk round trip`() {
+        val repo = repository()
+        val report = AutoWallsScanReport(
+            at = 2_000L,
+            foregroundPackage = "com.supercell.clashofclans",
+            gameForeground = true,
+            captured = true,
+            goldBalance = 5_000_000L,
+            goldState = BalanceState.READABLE_AND_VERIFIED,
+            goldStateReason = "gold 5,000,000 verified across at least two captures",
+            elixirState = BalanceState.UNREADABLE
+        )
+        repo.saveScan(report)
+
+        val loaded = repo.loadScan()!!
+        assertEquals(BalanceState.READABLE_AND_VERIFIED, loaded.goldState)
+        assertEquals(BalanceState.UNREADABLE, loaded.elixirState)
+        assertTrue(loaded.goldStateReason.contains("verified"))
+    }
+
+    @Test
+    fun `a stored stale balance can never authorize an upgrade`() {
+        // Round 4.4 Stage 2: an older build could store a positive
+        // affordability verdict next to a stale balance. Loading such a file
+        // must clear the verdict, so the approval gate cannot spend from it.
+        val repo = repository()
+        val report = AutoWallsScanReport(
+            at = 2_000L,
+            foregroundPackage = "com.supercell.clashofclans",
+            gameForeground = true,
+            captured = true,
+            selected = candidate(level = 17, price = 2_500_000L).copy(currency = "gold"),
+            goldBalance = 5_000_000L,
+            goldStale = true,
+            goldState = BalanceState.STALE,
+            selectedAffordable = true,
+            selectedAffordability = "needs 2,500,000 gold, has 5,000,000 - affordable"
+        )
+        repo.saveScan(report)
+
+        val loaded = repo.loadScan()!!
+        assertTrue(loaded.goldStale)
+        assertEquals(BalanceState.STALE, loaded.goldState)
+        assertNull("a stale stored balance must not authorize", loaded.selectedAffordable)
+        assertTrue(loaded.selectedAffordability.contains("stale"))
+    }
+
+    @Test
+    fun `a stored balance without a verification state loads as unverified`() {
+        // A file written before the states existed cannot prove that its
+        // balance was independently confirmed, so it loads fail-closed.
+        val repo = repository()
+        java.nio.file.Files.write(
+            File(directory, "auto_walls_scan.json").toPath(),
+            """
+            {"at":500,"captured":true,"goldBalance":5000000,"selectedAffordable":true,
+             "schemaVersion":1}
+            """.trimIndent().toByteArray()
+        )
+
+        val loaded = repo.loadScan()!!
+        assertEquals(BalanceState.READABLE_BUT_UNVERIFIED, loaded.goldState)
+        assertNull(loaded.selectedAffordable)
     }
 
     @Test
@@ -589,5 +671,138 @@ class AutoWallsPersistenceTest {
         // A current-version file reloads normally instead of being quarantined.
         assertEquals(WallTriggerState(), repo.loadTrigger())
         assertTrue(triggerFile.exists())
+    }
+
+    // ---- Round 4.9: ScanOutcome persistence & gate synchronization -----------
+
+    @Test
+    fun `scan outcomes survive save and load without reverting to BOTTOM_UNCONFIRMED`() {
+        val repo = repository()
+        val fullScan = AutoWallsScanReport(
+            at = 5_000L,
+            foregroundPackage = "com.supercell.clashofclans",
+            gameForeground = true,
+            captured = true,
+            frameWidth = 2400,
+            frameHeight = 1080,
+            candidates = listOf(
+                candidate(id = "row:0", level = 16, price = 4_000_000L, currency = "elixir")
+                    .copy(count = 240, title = "Wall x 240", state = WallRowState.IDENTIFIED)
+            ),
+            eligible = listOf(
+                candidate(id = "row:0", level = 16, price = 4_000_000L, currency = "elixir")
+                    .copy(count = 240, title = "Wall x 240", state = WallRowState.IDENTIFIED)
+            ),
+            selected = candidate(id = "row:0", level = 16, price = 4_000_000L, currency = "elixir")
+                .copy(count = 240, title = "Wall x 240", state = WallRowState.IDENTIFIED),
+            goldBalance = 9_282_733L,
+            elixirBalance = 15_274_691L,
+            goldState = BalanceState.READABLE_AND_VERIFIED,
+            elixirState = BalanceState.READABLE_AND_VERIFIED,
+            viewports = 12,
+            bottomReached = true,
+            builderDetected = true,
+            builderStatus = "AVAILABLE",
+            builderFree = 3,
+            builderTotal = 6,
+            builderBusy = 3,
+            builderConfidence = 0.9f,
+            builderEvidence = WallBuilderState.EVIDENCE_LIVE,
+            selectedAffordable = true,
+            outcome = ScanOutcome.ROWS_DETECTED,
+            scanId = 9001L,
+            profileTag = null,
+        )
+
+        repo.saveScan(fullScan)
+        val loaded = repo.loadScan()!!
+
+        assertEquals(ScanOutcome.ROWS_DETECTED, loaded.outcome)
+        assertTrue(loaded.bottomReached)
+        assertEquals(12, loaded.viewports)
+        val readiness = WallApprovalGate.evaluate(
+            scan = loaded,
+            nowMillis = 6_000L,
+            activeProfileTag = null,
+            autoWallsEnabled = true,
+            running = false,
+        )
+        assertTrue(readiness.reason ?: "expected gate to allow", readiness.allowed)
+
+        for (outcome in listOf(
+            ScanOutcome.VERIFIED_EMPTY,
+            ScanOutcome.PARTIAL_SCAN,
+            ScanOutcome.WALL_LIKE_UNCERTAIN,
+            ScanOutcome.SCREEN_ABORT,
+            ScanOutcome.UNREADABLE,
+            ScanOutcome.BOTTOM_UNCONFIRMED,
+        )) {
+            repo.saveScan(fullScan.copy(outcome = outcome))
+            assertEquals(outcome, repo.loadScan()!!.outcome)
+        }
+    }
+
+    @Test
+    fun `legacy scan file without outcome infers ROWS_DETECTED only from complete evidence`() {
+        val repo = repository()
+        val scanFile = File(directory, "auto_walls_scan.json")
+        scanFile.writeText(
+            """
+            {"at":1000,"captured":true,"viewports":12,"bottomReached":true,"schemaVersion":1,
+             "candidates":[{"id":"w0","level":16,"price":4000000,"currency":"elixir","listIndex":0,"confidence":0.9,"count":240,"title":"Wall x 240","state":"IDENTIFIED"}]}
+            """.trimIndent()
+        )
+        assertEquals(ScanOutcome.ROWS_DETECTED, repo.loadScan()!!.outcome)
+
+        // Unviewed legacy file must remain BOTTOM_UNCONFIRMED (fail-closed).
+        scanFile.writeText("""{"at":1000,"captured":true,"viewports":0,"bottomReached":false,"schemaVersion":1}""")
+        assertEquals(ScanOutcome.BOTTOM_UNCONFIRMED, repo.loadScan()!!.outcome)
+    }
+
+    @Test
+    fun `round 5 upgrade mode and spending policy limits round-trip and preserve legacy defaults`() {
+        val repo = AutoWallsRepository(configFile, runFile, historyFile, triggerFile)
+        val savedConfig = AutoWallsConfig(
+            enabled = true,
+            upgradeMode = WallUpgradeMode.BUDGET_MODE,
+            selection = WallSelectionConfig(
+                currency = WallCurrency.ELIXIR,
+                preferredCurrency = WallPreferredCurrency.ELIXIR_FIRST,
+                smartCurrency = false,
+            ),
+        )
+        val savedTrigger = WallTriggerConfig(
+            goldReserve = 2_000_000L,
+            elixirReserve = 3_000_000L,
+            maxGoldSpendPerRun = 12_000_000L,
+            maxElixirSpendPerRun = 8_000_000L,
+            useAllAvailableAboveReserves = true,
+            maxTotalSpendPerRun = 15_000_000L,
+            maxUpgradesPerRun = 4,
+        )
+        repo.saveConfig(savedConfig)
+        repo.saveTrigger(WallTriggerState(config = savedTrigger))
+
+        val loadedConfig = repo.loadConfig()
+        val loadedTrigger = repo.loadTrigger().config
+        assertEquals(WallUpgradeMode.BUDGET_MODE, loadedConfig.upgradeMode)
+        assertEquals(WallCurrency.ELIXIR, loadedConfig.selection.currency)
+        assertEquals(2_000_000L, loadedTrigger.goldReserve)
+        assertEquals(3_000_000L, loadedTrigger.elixirReserve)
+        assertEquals(12_000_000L, loadedTrigger.maxGoldSpendPerRun)
+        assertEquals(8_000_000L, loadedTrigger.maxElixirSpendPerRun)
+        assertTrue(loadedTrigger.useAllAvailableAboveReserves)
+        assertEquals(15_000_000L, loadedTrigger.maxTotalSpendPerRun)
+        assertEquals(4, loadedTrigger.maxUpgradesPerRun)
+
+        // Legacy files lacking Round 5.0 keys must default safely to ONE_WALL + bounded false
+        configFile.writeText("""{"enabled":true,"allowTapping":false,"schemaVersion":1}""")
+        triggerFile.writeText("""{"config":{"goldReserve":1000000,"elixirReserve":1000000},"schemaVersion":1}""")
+        assertEquals(WallUpgradeMode.ONE_WALL, repo.loadConfig().upgradeMode)
+        val legacyTrigger = repo.loadTrigger().config
+        assertFalse(legacyTrigger.useAllAvailableAboveReserves)
+        assertNull(legacyTrigger.maxGoldSpendPerRun)
+        assertNull(legacyTrigger.maxElixirSpendPerRun)
+        assertNull(legacyTrigger.maxTotalSpendPerRun)
     }
 }

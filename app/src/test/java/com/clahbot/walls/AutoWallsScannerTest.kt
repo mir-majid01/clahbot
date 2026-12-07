@@ -129,14 +129,24 @@ class AutoWallsScannerTest {
             return next
         }
 
+        val freshCaptures = ArrayDeque<WallFrame>()
+        var observeAgainCalls = 0
+
         /**
          * A builder/field re-read captures the same screen again. It must not
          * consume the scripted queue, which models successive screens across
-         * scrolls.
+         * scrolls. Tests simulating bounded fresh retries can enqueue frames in
+         * [freshCaptures].
          */
         override suspend fun observeAgain(): WallFrame? {
+            observeAgainCalls++
             gateStateDuringCalls += ScanGate.isActive()
             scanOwnerIds += scanOwnerId
+            val nextFresh = freshCaptures.removeFirstOrNull()
+            if (nextFresh != null) {
+                lastObservedFrame = nextFresh
+                return nextFresh
+            }
             return lastObservedFrame
         }
 
@@ -154,6 +164,18 @@ class AutoWallsScannerTest {
             gateStateDuringCalls += ScanGate.isActive()
             scanOwnerIds += scanOwnerId
             return buildTapResult
+        }
+
+        /** Whether the plain `Wall` navigation-row tap succeeds. */
+        var wallEntryTapResult = true
+        /** The boxes the Wall navigation row was tapped at, in order. */
+        val wallEntryTapBoxes = mutableListOf<com.clahbot.game.ScreenBox>()
+
+        override suspend fun tapWallEntry(box: com.clahbot.game.ScreenBox): Boolean {
+            wallEntryTapBoxes += box
+            gateStateDuringCalls += ScanGate.isActive()
+            scanOwnerIds += scanOwnerId
+            return wallEntryTapResult
         }
 
         override suspend fun scroll(panel: WallListTraversal.WallListPanel?): Boolean {
@@ -219,12 +241,13 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        assertEquals("a wrong menu is never scrolled", 0, device.scrolls)
+        assertEquals("open Build menu is not scrolled by manual Scan screen", 0, device.scrolls)
         assertEquals(0, report.viewports)
-        assertFalse("a wrong menu has no bottom", report.bottomReached)
+        assertFalse("an un-scrolled menu has no bottom", report.bottomReached)
         assertTrue(report.candidates.isEmpty())
         assertNotNull(report.reason)
-        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertFalse(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertTrue(report.reason!!.contains("Buildings & Heroes is open"))
         assertEquals(0, device.scrollBackCalls.size)
     }
 
@@ -244,7 +267,8 @@ class AutoWallsScannerTest {
         assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
         assertNotNull(report.reason)
-        assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertFalse(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
+        assertTrue(report.reason!!.contains("Buildings & Heroes is open"))
         assertEquals(0, device.scrollBackCalls.size)
     }
 
@@ -675,10 +699,11 @@ class AutoWallsScannerTest {
     @Test
     fun `a header miss after a scroll that did not move the list is a stop not an abort`() {
         // Round 3.3 recording: a header miss on a list that never moved must be
-        // a stop, not a "screen changed" abort. Round 4.1 tightened the entry
-        // further: a screen with no wall row at all is not a Wall list, so the
-        // refusal happens BEFORE the first swipe and no contradictory note can
-        // be produced. The mid-scan phase transition is covered by
+        // a stop, not a "screen changed" abort. Round 4.1 moved refusal BEFORE
+        // the first swipe when no wall row is visible; Round 4.7 preserves that
+        // zero-swipe / zero-tap boundary while reporting accurately that
+        // Buildings & Heroes is open (instead of falsely claiming WRONG_SCREEN).
+        // The mid-scan phase transition is covered by
         // `a genuine screen transition mid-scan names the phase in its note`.
         val top = frame(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
         val afterScroll = frameWithoutHeader(listOf(line("Suggested upgrades", 200, 300, 600, 340)))
@@ -691,8 +716,9 @@ class AutoWallsScannerTest {
         assertEquals(0, report.viewports)
         assertFalse(report.bottomReached)
         assertTrue(
-            "the refusal must name the screen: " + report.reason,
-            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
+            "the refusal must name the open panel instead of WRONG_SCREEN: " + report.reason,
+            report.reason!!.contains("Buildings & Heroes is open") &&
+                !report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
         )
         assertTrue(
             "a wall-free screen is not a navigation: " + report.reason,
@@ -1028,14 +1054,17 @@ class AutoWallsScannerTest {
 
         val report = runBlocking { scanner(device, logs).scan() }
 
-        // Without a wall row on the entry frame the scan refuses the screen
-        // outright; it never swipes and never claims a wall-less bottom.
+        // Without a wall row on the entry frame the manual scan stops before
+        // swiping and never claims a wall-less bottom (Round 4.7 distinguishes
+        // an open Buildings & Heroes menu with no Wall row visible from an
+        // unrelated screen).
         assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
         assertEquals(0, device.scrolls)
         assertTrue(
-            "the refusal must name the screen: " + report.reason,
-            report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
+            "the refusal must identify the open panel without WRONG_SCREEN: " + report.reason,
+            report.reason!!.contains("Buildings & Heroes is open") &&
+                !report.reason!!.contains(WallListVerifier.WRONG_SCREEN)
         )
     }
 
@@ -1247,6 +1276,155 @@ class AutoWallsScannerTest {
     }
 
     @Test
+    fun `run now retries weak HOME 0_45 capture and succeeds when fresh capture corroborates HOME`() {
+        val weakHome = bareStateFrame(GameState.HOME, 0.45f)
+        val strongHome = bareStateFrame(GameState.HOME, 0.65f)
+        val menu = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(weakHome, menu, menu, menu)
+        device.freshCaptures += strongHome
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertTrue(device.freshCaptures.isEmpty())
+        assertEquals("Build must be tapped once fresh capture confirms HOME", 1, device.buildTapBoxes.size)
+        assertTrue(logs.any { it.contains("home-retry=1") })
+        assertFalse("should stop retrying immediately once HOME >= 0.60", logs.any { it.contains("home-retry=2") })
+        assertEquals(1, report.candidates.size)
+    }
+
+    @Test
+    fun `run now aborts without tapping Build when HOME stays at 0_45 after bounded retries`() {
+        val weakHome = bareStateFrame(GameState.HOME, 0.45f)
+        val device = FakeDevice(weakHome)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals(AutoWallsScanner.HOME_RECAPTURES, device.observeAgainCalls)
+        assertTrue("weak HOME must never tap Build", device.buildTapBoxes.isEmpty())
+        assertEquals(0, device.scrolls)
+        assertNotNull(report.reason)
+        assertTrue(
+            "expected confidence failure reason, was: ${report.reason}",
+            report.reason!!.contains("HOME at confidence 0.45")
+        )
+    }
+
+    // ---- Round 4.2 Stage B: Build-menu discovery ---------------------------
+
+    @Test
+    fun `run now discovers wall rows below the fold and restores the menu`() {
+        // The Build menu opens on a viewport with traps/buildings and no wall
+        // row. Round 4.1 refused here; Round 4.2 scrolls the menu, finds the
+        // wall group on the next viewport, and scans from there. Discovery's
+        // swipe is included in the restore so the menu is left at the top.
+        val menuTop = frame(
+            listOf(
+                line("Army Camp", 200, 300, 500, 340),
+                line("Barracks", 200, 420, 500, 460),
+            )
+        )
+        val wallFrame = frame(wallRow(17, 317, "2 500 000", 300), currencyTop = 300)
+        val device = FakeDevice(
+            homeFrame(), menuTop, wallFrame, wallFrame, wallFrame, wallFrame
+        )
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertEquals("exactly one Build tap", 1, device.buildTapBoxes.size)
+        assertEquals("one discovery swipe plus two traversal swipes", 3, device.scrolls)
+        assertEquals(1, report.candidates.size)
+        assertTrue(report.bottomReached)
+        assertTrue(
+            "the discovery phase must be reported: $phases",
+            phases.contains(RunNowPhase.DISCOVERING_WALL_ROWS)
+        )
+        assertTrue(
+            "the confirmation phase must be reported: $phases",
+            phases.contains(RunNowPhase.WALL_LIST_CONFIRMED)
+        )
+        assertEquals(
+            "the discovery swipe is part of the restore",
+            listOf(3),
+            device.scrollBackCalls
+        )
+        assertTrue(
+            "the hand-off must be logged: $logs",
+            logs.any { it.contains("wall rows found after 1 Build-menu scroll") }
+        )
+    }
+
+    @Test
+    fun `run now opens a plain Wall navigation row and scans the wall screen`() {
+        // Device reality: the Build menu lists a plain `Wall` entry that opens
+        // a separate wall screen. Discovery taps only that navigation row and
+        // requires the wall screen to prove itself with `Wall x N`.
+        val menu = frame(listOf(line("Wall", 700, 300, 900, 340)))
+        val wallScreen = frameWithoutHeader(wallRow(17, 317, "2 500 000", 300))
+        val device = FakeDevice(
+            homeFrame(), menu, wallScreen, wallScreen, wallScreen, wallScreen
+        )
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+        val phases = mutableListOf<RunNowPhase>()
+
+        val report = runBlocking {
+            scanner(device, logs) { phase, _ -> phases += phase }.runNow()
+        }
+
+        assertEquals("exactly one Build tap", 1, device.buildTapBoxes.size)
+        assertEquals("exactly one Wall-entry tap", 1, device.wallEntryTapBoxes.size)
+        assertTrue(
+            "the Wall tap must land in the right-hand menu panel",
+            device.wallEntryTapBoxes.single().centerX > 540
+        )
+        assertTrue(phases.contains(RunNowPhase.DISCOVERING_WALL_ROWS))
+        assertTrue(phases.contains(RunNowPhase.WALL_LIST_CONFIRMED))
+        assertEquals(1, report.candidates.size)
+        assertTrue(report.bottomReached)
+        assertEquals(listOf(2), device.scrollBackCalls)
+        assertTrue(
+            "the wall screen must be the scan entry: $logs",
+            logs.any { it.contains("wall screen opened from the Wall entry") }
+        )
+    }
+
+    @Test
+    fun `run now refuses a traversed menu with no Wall entry and restores it`() {
+        // The menu is genuinely open but holds no Wall entry. Discovery must
+        // traverse it (not refuse on the entry frame), then report the honest
+        // WALL_ENTRY_NOT_FOUND and put the list back at the top.
+        val menu = frame(
+            listOf(
+                line("Army Camp", 200, 300, 500, 340),
+                line("Barracks", 200, 420, 500, 460),
+            )
+        )
+        val device = FakeDevice(homeFrame(), menu, menu, menu, menu)
+        device.keepLastFrame = true
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).runNow() }
+
+        assertEquals("only the Build-menu navigation tap", 1, device.buildTapBoxes.size)
+        assertEquals("discovery traverses the menu", 2, device.scrolls)
+        assertTrue(report.candidates.isEmpty())
+        assertNotNull(report.reason)
+        assertTrue(
+            "the refusal must name the traversed menu: " + report.reason,
+            report.reason!!.contains(WallListVerifier.WALL_ENTRY_NOT_FOUND)
+        )
+        assertEquals("the traversed menu is restored", listOf(2), device.scrollBackCalls)
+        assertTrue("no Wall-entry tap", device.wallEntryTapBoxes.isEmpty())
+    }
+
+    @Test
     fun `run now never reports an unaffordable row as affordable or a missing balance as zero`() {
         // The row is detected and selectable, but the price box is the only
         // classified resource: no live counter was read. Affordability must be
@@ -1316,8 +1494,8 @@ class AutoWallsScannerTest {
         assertEquals(6, second.builderTotal)
         assertTrue("the retained reading carries its age", second.builderAge.isNotEmpty())
         assertTrue(
-            "the refusal must be logged: " + secondLogs,
-            secondLogs.any { it.contains(WallListVerifier.WRONG_SCREEN) }
+            "the open-menu without visible walls must be logged: " + secondLogs,
+            secondLogs.any { it.contains("BUILD_MENU_NO_WALL_IN_VIEWPORT") }
         )
     }
 
@@ -1435,6 +1613,25 @@ class AutoWallsScannerTest {
         assertEquals(ScanOutcome.BOTTOM_UNCONFIRMED, report.outcome)
         assertFalse(report.bottomReached)
         assertTrue(report.candidates.isEmpty())
+        assertTrue(report.reason!!.contains("Buildings & Heroes is open"))
+    }
+
+    @Test
+    fun `genuine wrong screen with only close control still emits WRONG_SCREEN`() {
+        val unrelated = frameWithoutHeader(
+            lines = listOf(
+                line("Pet Upgrades", 200, 260, 500, 300),
+                line("Close", 920, 60, 1020, 110),
+            ),
+            state = GameState.UNKNOWN,
+        )
+        val device = FakeDevice(unrelated)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(0, device.scrolls)
+        assertEquals(0, report.viewports)
         assertTrue(report.reason!!.contains(WallListVerifier.WRONG_SCREEN))
     }
 
@@ -1464,5 +1661,125 @@ class AutoWallsScannerTest {
         assertEquals(ScanOutcome.PARTIAL_SCAN, report.outcome)
         assertTrue(report.candidates.isNotEmpty())
         assertFalse(report.bottomReached)
+    }
+
+    @Test
+    fun `long 15-viewport list completes past old 12-viewport cap and keeps verified balances`() {
+        fun liveViewport(
+            extra: List<OcrLine>,
+            fromCache: Boolean = false,
+            face: BuilderFaceKind? = BuilderFaceKind.REGULAR,
+        ): WallFrame {
+            val lines = listOf(
+                header,
+                line("21 353 247", 700, 20, 1000, 50),
+                line("26 000 000", 700, 55, 1000, 85),
+                line("0/5", 820, 1700, 900, 1760),
+            ) + extra
+            return WallFrame(
+                observation = ScreenObservation(
+                    state = GameState.UPGRADE_PANEL,
+                    confidence = 0.9f,
+                    frameWidth = 1080,
+                    frameHeight = 2400,
+                ),
+                lines = lines,
+                width = 1080,
+                height = 2400,
+            ) { box ->
+                when (box.top) {
+                    20 -> ResourceKind.GOLD
+                    55, 300 -> ResourceKind.ELIXIR
+                    else -> null
+                }
+            }.apply {
+                this.fromCache = fromCache
+                this.builderFaceAt = { face }
+            }
+        }
+
+        val first = liveViewport(
+            extra = listOf(wallRow(18, 25, "8 000 000", 300)).flatten(),
+        )
+        val frames = mutableListOf<WallFrame>()
+        for (i in 2..14) {
+            val extra = if (i == 13) {
+                wallRow(17, 30, "5 000 000", 300)
+            } else {
+                listOf(line("Building $i", 200, 300, 600, 340))
+            }
+            frames += withPixels(liveViewport(extra), band = i * 15)
+        }
+        val bottom = withPixels(
+            liveViewport(
+                listOf(
+                    line("Bomb 40 000", 200, 300, 600, 340),
+                    line("Town Hall", 200, 380, 600, 420),
+                ),
+            ),
+            band = 225,
+        )
+        // Simulate viewport-1 observeAgain() hitting cache, so balance agreement comes
+        // from later live viewports 2..15 without getting overwritten by carrier state.
+        val cachedRecapture = liveViewport(wallRow(18, 25, "8 000 000", 300), fromCache = true)
+        val device = FakeDevice(first, *(frames + listOf(bottom, bottom, bottom)).toTypedArray())
+        device.freshCaptures.addLast(cachedRecapture)
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertTrue(report.scanNote ?: "", report.bottomReached)
+        assertEquals(15, report.viewports)
+        assertEquals(ScanOutcome.ROWS_DETECTED, report.outcome)
+        assertEquals(21_353_247L, report.goldBalance)
+        assertEquals(26_000_000L, report.elixirBalance)
+        assertEquals(BalanceState.READABLE_AND_VERIFIED, report.goldState)
+        assertEquals(BalanceState.READABLE_AND_VERIFIED, report.elixirState)
+        assertFalse(report.goldStale)
+        assertFalse(report.elixirStale)
+        assertEquals(0, report.builderFree)
+        assertEquals(5, report.builderTotal)
+        assertEquals(WallBuilderState.EVIDENCE_LIVE, report.builderEvidence)
+    }
+
+    @Test
+    fun `uncertain first builder frame takes second agreeing recapture instead of stopping at one`() {
+        val unclearFirst = frame(
+            wallRow(17, 30, "5 000 000", 300) + line("0/5", 820, 1700, 900, 1760),
+            currencyTop = 300,
+            face = null,
+        )
+        val recaptureA = frame(
+            wallRow(17, 30, "5 000 000", 300) + line("0/5", 820, 1700, 900, 1760),
+            currencyTop = 300,
+            face = BuilderFaceKind.REGULAR,
+        )
+        val recaptureB = frame(
+            wallRow(17, 30, "5 000 000", 300) + line("0/5", 820, 1700, 900, 1760),
+            currencyTop = 300,
+            face = BuilderFaceKind.REGULAR,
+        )
+        val bottom = withPixels(
+            frame(
+                wallRow(17, 30, "5 000 000", 300) +
+                    line("0/5", 820, 1700, 900, 1760) +
+                    line("Town Hall", 200, 420, 500, 460),
+                currencyTop = 300,
+                face = BuilderFaceKind.REGULAR,
+            ),
+            band = 45,
+        )
+        val device = FakeDevice(unclearFirst, bottom, bottom)
+        // readBalanceSamples calls observeAgain() 2x (for 3 total balance samples), then
+        // readBuilders calls observeAgain() 2x (recovering from first-frame uncertain).
+        device.freshCaptures.addAll(listOf(unclearFirst, unclearFirst, recaptureA, recaptureB))
+        val logs = mutableListOf<String>()
+
+        val report = runBlocking { scanner(device, logs).scan() }
+
+        assertEquals(4, device.observeAgainCalls)
+        assertEquals(0, report.builderFree)
+        assertEquals(5, report.builderTotal)
+        assertEquals(WallBuilderState.EVIDENCE_LIVE, report.builderEvidence)
     }
 }

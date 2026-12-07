@@ -18,6 +18,10 @@ enum class RunNowPhase {
     HOME,
     OPENING_BUILD_MENU,
     BUILD_MENU_STABLE,
+    /** The menu is open; scrolling it to find the Wall entry. */
+    DISCOVERING_WALL_ROWS,
+    /** The wall list (or the Wall navigation row) was positively identified. */
+    WALL_LIST_CONFIRMED,
     SCANNING_LIST,
     VERIFYING_BOTTOM,
     ANALYSING_WALL_ROWS,
@@ -29,6 +33,8 @@ enum class RunNowPhase {
         HOME -> "checking the screen"
         OPENING_BUILD_MENU -> "opening Build menu"
         BUILD_MENU_STABLE -> "Build menu ready"
+        DISCOVERING_WALL_ROWS -> "finding the Wall entry"
+        WALL_LIST_CONFIRMED -> "wall list confirmed"
         SCANNING_LIST -> "scanning the wall list"
         VERIFYING_BOTTOM -> "verifying the list bottom"
         ANALYSING_WALL_ROWS -> "reading wall rows"

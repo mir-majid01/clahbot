@@ -17,8 +17,14 @@ class ProfileVerificationTest {
         assertEquals("#QP2YG0JRJ", v.activeTag)
         assertEquals(ProfileVerification.State.NONE, v.state)
         assertFalse(v.authorizesSession)
-        assertEquals("not verified", v.label)
-        assertEquals("verify the account on the profile screen before starting Auto Walls", sessionRefusalReason(v))
+        assertEquals("not checked (optional)", v.label)
+        // Round 4.2: an unchecked tag is telemetry, not a session gate. Only a
+        // missing profile selection refuses.
+        assertNull(profileRefusalReason(v.activeTag))
+        assertEquals(
+            "select an imported village profile before starting Auto Walls",
+            profileRefusalReason(null),
+        )
     }
 
     @Test
@@ -30,7 +36,7 @@ class ProfileVerificationTest {
         assertEquals(ProfileVerification.State.VERIFIED_OCR, after.state)
         assertEquals("#QP2YG0JRJ", after.observedTag)
         assertTrue(after.authorizesSession)
-        assertNull(sessionRefusalReason(after))
+        assertNull(profileRefusalReason(after.activeTag))
     }
 
     @Test
@@ -55,10 +61,9 @@ class ProfileVerificationTest {
         )
         assertEquals(ProfileVerification.State.MISMATCH, mismatched.state)
         assertFalse(mismatched.authorizesSession)
-        assertEquals(
-            "player tag mismatch (#LGU09RPC9 ≠ #QP2YG0JRJ); re-select the profile on the correct device",
-            sessionRefusalReason(mismatched),
-        )
+        // The mismatch is reported for the card, but the selected profile is
+        // still usable: the internal profile id is the identity.
+        assertNull(profileRefusalReason(mismatched.activeTag))
 
         var threw = false
         try {
@@ -150,7 +155,7 @@ class ProfileVerificationTest {
         assertEquals(ProfileVerification.State.VERIFIED_MANUAL, confirmed.state)
         assertTrue(confirmed.authorizesSession)
         assertEquals("unverified (manually confirmed)", confirmed.label)
-        assertNull(sessionRefusalReason(confirmed))
+        assertNull(profileRefusalReason(confirmed.activeTag))
     }
 
     @Test

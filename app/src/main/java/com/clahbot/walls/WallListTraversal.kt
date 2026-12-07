@@ -60,8 +60,16 @@ object WallListTraversal {
      */
     const val POSITION_BAND_PX = 8
 
-    /** How far from each panel edge the swipe starts and ends. */
-    const val EDGE_INSET_FRACTION = 0.12f
+    /** Minimum inset from each panel edge so swipes stay well away from headers and the builder strip. */
+    const val EDGE_INSET_FRACTION = 0.16f
+
+    /**
+     * Maximum vertical distance for one swipe as a fraction of panel height.
+     * Capping at 40% (~2.5 rows out of 5.5 visible) guarantees >=55% viewport
+     * overlap between consecutive stops so no Wall row is ever skipped and a
+     * bottom-clipped row moves cleanly into the middle of the next frame.
+     */
+    const val MAX_SWIPE_TRAVEL_FRACTION = 0.40f
 
     /** A panel shorter than this is a mis-measurement; never swipe it. */
     const val MIN_PANEL_HEIGHT_PX = 160
@@ -406,11 +414,19 @@ object WallListTraversal {
                 insideMeasuredPanel = false,
             )
         }
-        val inset = (panel.height * EDGE_INSET_FRACTION).toInt()
+        val inset = (panel.height * EDGE_INSET_FRACTION).toInt().coerceAtLeast(8)
+        val safeBottom = (panel.listBottom - inset).coerceIn(panel.listTop + 1, frameHeight - 1)
+        val safeTop = (panel.listTop + inset).coerceIn(0, safeBottom - 1)
+        val available = (safeBottom - safeTop).coerceAtLeast(1)
+        val cappedTravel = (panel.height * MAX_SWIPE_TRAVEL_FRACTION).toInt().coerceAtLeast(16)
+        val travel = minOf(available, cappedTravel)
+        val center = (safeTop + safeBottom) / 2
+        val fromY = (center + travel / 2).coerceIn(safeTop + 1, safeBottom)
+        val toY = (fromY - travel).coerceIn(safeTop, fromY - 1)
         return SwipeArc(
             x = panel.centerX.coerceIn(panel.leftX, panel.rightX - 1),
-            fromY = (panel.listBottom - inset).coerceIn(panel.listTop + 1, frameHeight - 1),
-            toY = (panel.listTop + inset).coerceIn(0, panel.listBottom - 1),
+            fromY = fromY,
+            toY = toY,
             insideMeasuredPanel = true,
         )
     }

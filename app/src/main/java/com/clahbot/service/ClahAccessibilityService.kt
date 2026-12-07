@@ -21,6 +21,7 @@ import com.clahbot.session.GameSessionTracker
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -304,14 +305,76 @@ class ClahAccessibilityService : AccessibilityService() {
         @Volatile
         var overlayMaskProvider: () -> List<Rect> = { emptyList() }
 
+        private val screenshotCooldown = ScreenshotCooldown()
+
+        private suspend inline fun captureWithCooldown(
+            channelLabel: String,
+            crossinline captureAttempt: suspend () -> Pair<Bitmap?, Int?>,
+        ): Pair<Bitmap?, Int?> {
+            var lastError: Int? = null
+            for (attempt in 0..ScreenshotCooldown.MAX_RETRY_ATTEMPTS) {
+                val waitMs = screenshotCooldown.pendingDelayMs(System.currentTimeMillis())
+                if (waitMs > 0L) delay(waitMs)
+                screenshotCooldown.recordAttempt(System.currentTimeMillis())
+                val (bitmap, error) = captureAttempt()
+                if (bitmap != null) return bitmap to null
+                lastError = error
+                if (error == ScreenshotCooldown.ERROR_INTERVAL_SHORT &&
+                    attempt < ScreenshotCooldown.MAX_RETRY_ATTEMPTS
+                ) {
+                    val backoff = screenshotCooldown.recordIntervalError(System.currentTimeMillis())
+                    AppEventLog.log("$channelLabel screenshot throttled (interval); waiting ${backoff}ms before retry ${attempt + 1}")
+                    delay(backoff)
+                } else {
+                    break
+                }
+            }
+            return null to lastError
+        }
+
+        @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        private suspend fun captureWindowWithCooldown(
+            service: ClahAccessibilityService,
+            windowId: Int,
+        ): Pair<Bitmap?, Int?> = captureWithCooldown("window") {
+            service.captureWindowScreenshot(windowId)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        private suspend fun captureDisplayWithCooldown(
+            service: ClahAccessibilityService,
+        ): Pair<Bitmap?, Int?> = captureWithCooldown("display") {
+            service.captureDisplayScreenshotWithReason()
+        }
+
+        private suspend fun captureDisplayFallbackShot(service: ClahAccessibilityService): CaptureShot? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+            val (bitmap, error) = captureDisplayWithCooldown(service)
+            if (bitmap == null) {
+                AppEventLog.log("display screenshot failed code=${error ?: "null"}")
+                return null
+            }
+            val masks = overlayMaskProvider()
+            if (masks.isEmpty()) {
+                return CaptureShot(bitmap, "display", currentForegroundPackage(), null)
+            }
+            if (!bitmap.isMutable) {
+                val mutable = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                bitmap.recycle()
+                if (mutable == null) return null
+                return CaptureShot(maskOverlay(mutable, masks), "display+mask", currentForegroundPackage(), null)
+            }
+            return CaptureShot(maskOverlay(bitmap, masks), "display+mask", currentForegroundPackage(), null)
+        }
+
         suspend fun captureShot(): CaptureShot? {
+            val service = instance ?: return null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val service = instance ?: return null
                 val window = withContext(Dispatchers.Main.immediate) {
                     runCatching { service.gameWindow() }.getOrNull()
                 }
                 if (window != null) {
-                    val (bitmap, error) = service.captureWindowScreenshot(window.id)
+                    val (bitmap, error) = captureWindowWithCooldown(service, window.id)
                     if (bitmap != null) {
                         return CaptureShot(
                             bitmap = bitmap,
@@ -328,28 +391,7 @@ class ClahAccessibilityService : AccessibilityService() {
                     AppEventLog.log("window screenshot skipped: no game window")
                 }
             }
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-            val service = instance ?: return null
-            val (bitmap, error) = service.captureDisplayScreenshotWithReason()
-            if (bitmap == null) {
-                AppEventLog.log("display screenshot failed code=${error ?: "null"}")
-                return null
-            }
-            val masks = overlayMaskProvider()
-            if (masks.isEmpty()) {
-                return CaptureShot(bitmap, "display", currentForegroundPackage(), null)
-            }
-            // Bitmap.copy(..., false) and hardware-bitmap copies can be
-            // immutable; Canvas requires a mutable software bitmap.
-            if (!bitmap.isMutable) {
-                val mutable = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                bitmap.recycle()
-                if (mutable == null) {
-                    return null
-                }
-                return CaptureShot(maskOverlay(mutable, masks), "display+mask", currentForegroundPackage(), null)
-            }
-            return CaptureShot(maskOverlay(bitmap, masks), "display+mask", currentForegroundPackage(), null)
+            return captureDisplayFallbackShot(service)
         }
 
         private fun maskOverlay(bitmap: Bitmap, masks: List<Rect>): Bitmap {
@@ -447,8 +489,8 @@ class ClahAccessibilityService : AccessibilityService() {
          * bounds travel with the frame so taps can be mapped to the screen.
          */
         suspend fun captureGameFrame(): GameFrame? {
+            val service = instance ?: return null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val service = instance ?: return null
                 val bounds = withContext(Dispatchers.Main.immediate) {
                     runCatching { service.gameWindowBounds() }.getOrNull()
                 }
@@ -456,7 +498,7 @@ class ClahAccessibilityService : AccessibilityService() {
                     runCatching { service.gameWindow() }.getOrNull()
                 }
                 if (window != null) {
-                    val (bitmap, _) = service.captureWindowScreenshot(window.id)
+                    val (bitmap, error) = captureWindowWithCooldown(service, window.id)
                     if (bitmap != null) {
                         return GameFrame(
                             bitmap = bitmap,
@@ -464,9 +506,13 @@ class ClahAccessibilityService : AccessibilityService() {
                             windowPackage = currentForegroundPackage()
                         )
                     }
+                    AppEventLog.log(
+                        "window screenshot failed id=${window.id} code=${error ?: "null"}; " +
+                            "falling back to display capture"
+                    )
                 }
             }
-            val shot = captureShot() ?: return null
+            val shot = captureDisplayFallbackShot(service) ?: return null
             return GameFrame(
                 bitmap = shot.bitmap,
                 windowBounds = null,

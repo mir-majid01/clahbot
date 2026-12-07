@@ -405,8 +405,8 @@ class WallDiscoveryTest {
     fun `the builder strip region covers the bottom right corner only`() {
         val strip = WallDiscovery.builderStripRegion(1360, 612)
 
-        assertEquals((1360 * 0.70f).toInt(), strip.left)
-        assertEquals((612 * 0.68f).toInt(), strip.top)
+        assertEquals((1360 * WallDiscovery.STRIP_LEFT_FRACTION).toInt(), strip.left)
+        assertEquals((612 * WallDiscovery.STRIP_TOP_FRACTION).toInt(), strip.top)
         assertEquals(1360, strip.right)
         assertEquals(612, strip.bottom)
     }
@@ -548,5 +548,283 @@ class WallDiscoveryTest {
         currencyByTop = mapOf((100..130) to "elixir")
 
         assertTrue(WallDiscovery.discover(lines, 600) { currencyAt(it) }.isEmpty())
+    }
+
+    // ---- badge vs profile independence & conflict detection (Round 4.5) ---
+
+    @Test
+    fun `badge and matching profile confirm the level together`() {
+        val lines = wallRow(100, "18", "Wall x 177", "5,000,000", "gold")
+
+        val found = WallDiscovery.discover(
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = { quantity -> if (quantity == 177) 18 else null }
+        )
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(18, wall.level)
+        assertEquals(177, wall.count)
+        assertNull(wall.levelConflict)
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+    }
+
+    @Test
+    fun `disagreement between badge OCR and profile mapping records a conflict and refuses to identify`() {
+        // Test A evidence: screen badge reads 14 while stale profile says L13 for x 290.
+        // The profile must never silently override live screen badge evidence.
+        val lines = wallRow(100, "14", "Wall x 290", "2,000,000", "gold")
+
+        val found = WallDiscovery.discover(
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = { quantity -> if (quantity == 290) 13 else null }
+        )
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(0, wall.level)
+        assertEquals(290, wall.count)
+        assertEquals(2_000_000L, wall.price)
+        assertEquals("gold", wall.currency)
+        assertTrue(wall.levelConflict!!.contains("L14"))
+        assertTrue(wall.levelConflict!!.contains("L13"))
+        assertEquals(WallRowState.UNCERTAIN, wall.state)
+        assertNull(WallSelection.select(found, WallSelectionConfig()))
+    }
+
+    @Test
+    fun `unmatched profile quantity never erases a clearly readable screen badge`() {
+        // Test B evidence: profile lacks count=30, but live badge reads 17 and price reads 5,000,000 elixir.
+        val lines = wallRow(100, "17", "Wall x 30", "5,000,000", "elixir")
+
+        val found = WallDiscovery.discover(
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = { _ -> null }
+        )
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(17, wall.level)
+        assertEquals(30, wall.count)
+        assertEquals(5_000_000L, wall.price)
+        assertEquals("elixir", wall.currency)
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+    }
+
+    @Test
+    fun `unreadable screen badge keeps level unknown even when profile suggests a mapping`() {
+        val lines = listOf(
+            line("Wall x 290", 100, 130),
+            line("2,000,000", 100, 130, 560, 760)
+        )
+        currencyByTop = mapOf((100..130) to "gold")
+
+        val found = WallDiscovery.discover(
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = { quantity -> if (quantity == 290) 13 else null }
+        )
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(0, wall.level)
+        assertEquals(290, wall.count)
+        assertEquals(WallRowState.PARTIAL, wall.state)
+        assertNull(WallSelection.select(found, WallSelectionConfig()))
+    }
+
+    @Test
+    fun `partial wall row preserves readable quantity and price unknown status`() {
+        val lines = listOf(
+            line("Wall x 30", 179, 189, 762, 825)
+        )
+
+        val found = WallDiscovery.discover(lines, 460, frameWidth = 1024) { null }
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(30, wall.count)
+        assertEquals(0L, wall.price)
+        assertEquals("unknown", wall.currency)
+        assertEquals(WallRowState.PARTIAL, wall.state)
+        assertTrue(wall.identityDetail!!.contains("price unknown"))
+    }
+
+    @Test
+    fun `stacked card layout without timer associates badge title price and currency cleanly`() {
+        // Reproduces Test B physical layout (1024x460): Crafting Station 3M above,
+        // Wall x 30 stacked with 5 000 000 elixir and badge 17, Grand Warden 18M below.
+        val lines = listOf(
+            line("Buildings & Heroes", 15, 25, 775, 915),
+            line("Crafting Station", 133, 141, 762, 870),
+            line("Hero Hunter Damage", 149, 157, 762, 870),
+            line("3 000 000", 149, 157, 897, 966),
+            line("Wall x 30", 179, 187, 762, 825),
+            line("5 000 000", 195, 203, 897, 966),
+            line("17", 198, 206, 721, 732),
+            line("Grand Warden", 225, 233, 762, 850),
+            line("18 000 000", 240, 248, 892, 966)
+        )
+        currencyByTop = mapOf(
+            (145..160) to "elixir",
+            (190..208) to "elixir",
+            (236..250) to "elixir"
+        )
+
+        val found = WallDiscovery.discover(
+            lines = lines,
+            frameHeight = 460,
+            frameWidth = 1024,
+            cardDividerYs = listOf(169, 213)
+        ) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(17, wall.level)
+        assertEquals(30, wall.count)
+        assertEquals(5_000_000L, wall.price)
+        assertEquals("elixir", wall.currency)
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+    }
+
+    @Test
+    fun `village timer in the same horizontal band never becomes wall level`() {
+        // Reproduces Test A (1358a6c0): background village timer "23" at same Y band as Wall x 290.
+        val lines = listOf(
+            line("Buildings & Heroes", 15, 25, 775, 915),
+            line("23", 286, 294, 510, 528),
+            line("Wall x 290", 286, 294, 762, 832),
+            line("2 000 000", 300, 308, 895, 966),
+            line("14", 304, 314, 721, 732)
+        )
+        currencyByTop = mapOf((295..312) to "gold")
+
+        val found = WallDiscovery.discover(
+            lines = lines,
+            frameHeight = 460,
+            frameWidth = 1024,
+            cardDividerYs = listOf(275, 325)
+        ) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        val wall = found.single()
+        assertEquals(14, wall.level)
+        assertEquals(290, wall.count)
+        assertEquals(2_000_000L, wall.price)
+        assertEquals("gold", wall.currency)
+        assertEquals(WallRowState.IDENTIFIED, wall.state)
+    }
+
+    @Test
+    fun `impossible wall level above max CoC cap is rejected`() {
+        val lines = listOf(
+            line("Buildings & Heroes", 15, 25, 775, 915),
+            line("23", 304, 314, 721, 732),
+            line("Wall x 290", 286, 294, 762, 832),
+            line("2 000 000", 300, 308, 895, 966)
+        )
+        currencyByTop = mapOf((295..312) to "gold")
+
+        val found = WallDiscovery.discover(lines, 460, frameWidth = 1024) { currencyAt(it) }
+
+        assertEquals(1, found.size)
+        assertEquals(0, found.single().level)
+        assertEquals(WallRowState.PARTIAL, found.single().state)
+    }
+
+    @Test
+    fun `a quantity shared by two profile levels is never resolved`() {
+        val walls = listOf(
+            com.clahbot.walls.village.WallGroup(level = 13, count = 10),
+            com.clahbot.walls.village.WallGroup(level = 14, count = 10)
+        )
+        val resolver = WallLevelResolver.fromWalls(walls)
+
+        assertNull(resolver?.invoke(10))
+        assertEquals(13, WallLevelResolver.resolve(listOf(walls[0]), 10))
+    }
+
+    @Test
+    fun `tapBox revalidates the level with the same profile resolver`() {
+        val lines = wallRow(100, "18", "Wall x 177", "5,000,000", "gold")
+        val resolver: (Int) -> Int? = { quantity -> if (quantity == 177) 18 else null }
+        val found = WallDiscovery.discover(
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = resolver
+        )
+        val candidate = found.single()
+
+        val box = WallDiscovery.tapBox(
+            candidate,
+            lines,
+            600,
+            currencyAt = { currencyAt(it) },
+            levelForQuantity = resolver
+        )
+
+        assertTrue(box != null)
+        // A conflicting resolver must refuse the row.
+        assertNull(
+            WallDiscovery.tapBox(
+                candidate,
+                lines,
+                600,
+                currencyAt = { currencyAt(it) },
+                levelForQuantity = { quantity -> if (quantity == 177) 17 else null }
+            )
+        )
+    }
+
+    @Test
+    fun `trailing icon glyph artifact on 4_000_000 elixir cleans properly and 40M spike stays uncertain`() {
+        val withArtifact = listOf(
+            line("16", 100, 130, 20, 60),
+            line("Wall x 240", 100, 130),
+            line("4 000 000 O", 100, 130, 560, 760),
+        )
+        currencyByTop = mapOf((100..130) to "elixir")
+        val cleaned = WallDiscovery.discover(withArtifact, 612) { currencyAt(it) }.single()
+        assertEquals(WallRowState.IDENTIFIED, cleaned.state)
+        assertEquals(4_000_000L, cleaned.price)
+        assertEquals(240, cleaned.count)
+
+        // Implausible 40,000,000 (e.g. unseparated trailing digit) must stay UNCERTAIN and never emit 40M identified row.
+        val inflated = listOf(
+            line("16", 100, 130, 20, 60),
+            line("Wall x 240", 100, 130),
+            line("40 000 000", 100, 130, 560, 760),
+        )
+        val rejected = WallDiscovery.discover(inflated, 612) { currencyAt(it) }.single()
+        assertEquals(WallRowState.UNCERTAIN, rejected.state)
+        assertEquals(0L, rejected.price)
+    }
+
+    @Test
+    fun `tapBox finds known-count candidate even when its merged listIndex differs from current viewport`() {
+        val mergedCandidate = WallCandidate(
+            id = "wall:wallx240:L16:C240:P4000000:elixir",
+            level = 16,
+            price = 4_000_000L,
+            currency = "elixir",
+            listIndex = 4, // Came from a multi-viewport merged report
+            confidence = 0.9f,
+            count = 240,
+            title = "Wall x 240",
+            state = WallRowState.IDENTIFIED,
+        )
+        val viewportLines = wallRow(220, "16", "Wall x 240", "4 000 000", "elixir")
+        currencyByTop = mapOf((220..250) to "elixir")
+
+        val box = WallDiscovery.tapBox(mergedCandidate, viewportLines, 600) { currencyAt(it) }
+        assertEquals(OcrBox(100, 220, 260, 250), box)
     }
 }

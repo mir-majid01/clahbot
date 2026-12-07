@@ -115,4 +115,51 @@ class WallScrollGeometryTest {
         assertTrue(panel.contains(inside.x, inside.y))
         assertFalse("the village map side is outside the panel", panel.contains(outside.x, outside.y))
     }
+
+    @Test
+    fun `controlled swipe travel stays bounded to guarantee viewport overlap`() {
+        val lines = listOf(
+            com.clahbot.ocr.OcrLine(
+                "Buildings & Heroes",
+                com.clahbot.ocr.OcrBox(1350, 40, 2380, 90),
+                emptyList()
+            ),
+            com.clahbot.ocr.OcrLine(
+                "Wall x 240",
+                com.clahbot.ocr.OcrBox(1450, 500, 2100, 540),
+                emptyList()
+            )
+        )
+        val panel = requireNotNull(WallListTraversal.measurePanel(lines, 2400, 1080))
+        val arc = WallListTraversal.swipeArc(panel, 2400, 1080)
+        val travel = arc.fromY - arc.toY
+        assertTrue("travel ($travel) must not fling past half the panel (${panel.height})", travel <= (panel.height * 0.42f).toInt())
+        assertTrue("travel ($travel) must cover meaningful row pitch", travel >= (panel.height * 0.30f).toInt())
+    }
+
+    @Test
+    fun `reverse scrollUp and scrollBack vectors swipe opposite downward direction to scroll`() {
+        val lines = listOf(
+            com.clahbot.ocr.OcrLine(
+                "Buildings & Heroes",
+                com.clahbot.ocr.OcrBox(1350, 40, 2380, 90),
+                emptyList()
+            ),
+            com.clahbot.ocr.OcrLine(
+                "Wall x 240",
+                com.clahbot.ocr.OcrBox(1450, 500, 2100, 540),
+                emptyList()
+            )
+        )
+        val panel = requireNotNull(WallListTraversal.measurePanel(lines, 2400, 1080))
+        val frame = frame(2400, 1080, Rect(0, 0, 2400, 1080))
+
+        val forward = requireNotNull(AutoWallsDevice.swipeEndpoints(panel, frame, reverse = false))
+        val reversed = requireNotNull(AutoWallsDevice.swipeEndpoints(panel, frame, reverse = true))
+
+        assertTrue("forward scroll drags upward (bottom -> top)", forward.start.y > forward.end.y)
+        assertTrue("reverse restore/scrollUp drags downward (top -> bottom)", reversed.start.y < reversed.end.y)
+        assertEquals(forward.start.y, reversed.end.y)
+        assertEquals(forward.end.y, reversed.start.y)
+    }
 }

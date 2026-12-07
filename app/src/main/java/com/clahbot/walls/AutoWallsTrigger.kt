@@ -14,7 +14,15 @@ data class WallTriggerConfig(
     val cooldownMillis: Long = 0L,
     /** null = no limit. */
     val maxUpgradesPerSession: Int? = null,
-    val maxUpgradesPerRun: Int? = null
+    val maxUpgradesPerRun: Int? = null,
+    /** Optional per-run Gold spending limit when [useAllAvailableAboveReserves] is false. */
+    val maxGoldSpendPerRun: Long? = null,
+    /** Optional per-run Elixir spending limit when [useAllAvailableAboveReserves] is false. */
+    val maxElixirSpendPerRun: Long? = null,
+    /** When true, allows spending all verified Gold/Elixir above [goldReserve]/[elixirReserve] (subject to total/wall caps). */
+    val useAllAvailableAboveReserves: Boolean = false,
+    /** Optional combined Gold+Elixir spend limit for one run. */
+    val maxTotalSpendPerRun: Long? = null,
 )
 
 /**

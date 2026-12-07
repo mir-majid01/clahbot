@@ -9,6 +9,64 @@ import com.clahbot.walls.WallSelectionStrategy
 import java.util.Locale
 
 /**
+ * Round 4.3 Stage 5 — affordability inputs for the priority planner.
+ *
+ * The planner may only queue a level it can actually pay for. That requires
+ * four verified inputs: the price, the currency, the live balance for that
+ * currency, and the reserve that must remain. A stale or missing balance is
+ * `unknown`, never zero, and an unknown affordability makes the level
+ * ineligible (fail-closed). [maxAffordable] is only computed when every input
+ * is known.
+ */
+data class WallAffordability(
+    val goldBalance: Long? = null,
+    val elixirBalance: Long? = null,
+    val goldStale: Boolean = false,
+    val elixirStale: Boolean = false,
+    val goldReserve: Long = 0L,
+    val elixirReserve: Long = 0L,
+) {
+    /** Live balance for [currency], or null when unknown/stale/other. */
+    fun balanceFor(currency: String?): Long? = when (currency) {
+        "gold" -> goldBalance.takeIf { !goldStale }
+        "elixir" -> elixirBalance.takeIf { !elixirStale }
+        else -> null
+    }
+
+    fun reserveFor(currency: String?): Long? = when (currency) {
+        "gold" -> goldReserve.coerceAtLeast(0L)
+        "elixir" -> elixirReserve.coerceAtLeast(0L)
+        else -> null
+    }
+
+    /** Pieces the balance could buy after the reserve, or null when unknown. */
+    fun maxAffordable(price: Long?, currency: String?): Long? {
+        val unit = price?.takeIf { it > 0L } ?: return null
+        val balance = balanceFor(currency) ?: return null
+        val reserve = reserveFor(currency) ?: return null
+        return (balance - reserve).coerceAtLeast(0L) / unit
+    }
+
+    /** Exact reason this level is not affordable, or null when it is. */
+    fun reason(price: Long?, currency: String?): String? {
+        val unit = price?.takeIf { it > 0L }
+            ?: return "affordability unknown: upgrade price was not read"
+        val currencyName = currency?.takeIf { it == "gold" || it == "elixir" }
+            ?: return "affordability unknown: currency was not read as gold or elixir"
+        val balance = balanceFor(currencyName)
+            ?: return "affordability unknown: $currencyName balance was not verified"
+        val reserve = reserveFor(currencyName)
+            ?: return "affordability unknown: $currencyName reserve was not read"
+        val spendable = (balance - reserve).coerceAtLeast(0L)
+        return if (spendable < unit) {
+            "not affordable: $currencyName after reserve ($spendable) cannot cover $unit"
+        } else {
+            null
+        }
+    }
+}
+
+/**
  * One level the planner still has pieces at, with whatever the latest read-only
  * scan actually saw for it.
  *
@@ -36,6 +94,12 @@ data class WallQueueItem(
     val sourceListIndex: Int? = null,
     /** Displayed piece count of that exact source row, when readable. */
     val sourceCount: Int? = null,
+    /**
+     * Round 4.3 Stage 5: pieces this level's price could still buy after the
+     * reserve, when price, currency, balance and reserve are all verified.
+     * Null means unknown — never zero and never "affordable".
+     */
+    val maxAffordable: Long? = null,
     /** True only when every preference check passed. */
     val eligible: Boolean,
     /** Why this level cannot be tapped yet; empty when [eligible]. */
@@ -107,6 +171,13 @@ object WallPriorityQueue {
         scanId: Long = 0L,
         sessionId: String = "",
         preferredLevels: List<Int> = emptyList(),
+        /**
+         * Round 4.3 Stage 5: verified balances and reserves. When null the
+         * planner keeps its old "detection only" behavior and every level is
+         * still eligible on identity grounds; production always passes the
+         * live values so an unaffordable level is queued but never selected.
+         */
+        affordability: WallAffordability? = null,
     ): WallQueuePlan {
         val notes = mutableListOf<String>()
         val expected = WallInventoryMath.expectedAfterVerified(village, progress)
@@ -124,6 +195,16 @@ object WallPriorityQueue {
         }
         if (scanRows.isEmpty()) {
             notes += "no live rows in this scan: no price is known, so nothing can be authorized"
+        }
+        if (affordability != null) {
+            val unknown = buildList {
+                if (affordability.goldBalance == null || affordability.goldStale) add("gold")
+                if (affordability.elixirBalance == null || affordability.elixirStale) add("elixir")
+            }
+            if (unknown.isNotEmpty()) {
+                notes += "no verified balance for ${unknown.joinToString(", ")}: " +
+                    "levels priced in those currencies are queued but never selected"
+            }
         }
 
         // One representative row per level: the most complete, then the most
@@ -147,6 +228,7 @@ object WallPriorityQueue {
                     ?.takeIf { it == "gold" || it == "elixir" }
                 val state = row?.state
                 val confidence = row?.confidence ?: 0f
+                val maxAffordable = affordability?.maxAffordable(price, currency)
                 val reasons = mutableListOf<String>()
 
                 if (progress.uncertain) {
@@ -170,6 +252,9 @@ object WallPriorityQueue {
                     if (confidence < selection.minConfidence) {
                         reasons += "confidence ${format(confidence)} is below ${format(selection.minConfidence)}"
                     }
+                    if (affordability != null) {
+                        affordability.reason(price, currency)?.let { reasons += it }
+                    }
                 }
 
                 WallQueueItem(
@@ -183,6 +268,7 @@ object WallPriorityQueue {
                     sourceCandidateId = row?.id,
                     sourceListIndex = row?.listIndex,
                     sourceCount = row?.count,
+                    maxAffordable = maxAffordable,
                     eligible = reasons.isEmpty(),
                     reasons = reasons.toList(),
                 )

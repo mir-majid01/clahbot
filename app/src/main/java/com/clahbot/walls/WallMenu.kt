@@ -27,8 +27,8 @@ import kotlin.math.abs
  */
 object WallMenu {
 
-    /** Hard cap on captured viewports; a long list still finishes. */
-    const val MAX_VIEWPORTS = 12
+    /** Hard cap on captured viewports; accommodates long wall lists at 40% scroll travel. */
+    const val MAX_VIEWPORTS = 24
 
     /**
      * How many viewports in a row may be read without a single wall row before
@@ -353,15 +353,42 @@ object WallMenu {
             if (index < 0) {
                 rows += candidate.copy(listIndex = rows.size)
                 added++
-            } else if (candidate.confidence > rows[index].confidence) {
-                // Keep the row's original list position; use the clearer read.
-                rows[index] = candidate.copy(listIndex = rows[index].listIndex)
+            } else {
+                rows[index] = reconcileSameGroup(rows[index], candidate)
             }
         }
         return Merge(
             rows = rows,
             added = added,
             atBottom = existing.isNotEmpty() && added == 0
+        )
+    }
+
+    private fun reconcileSameGroup(current: WallCandidate, incoming: WallCandidate): WallCandidate {
+        if (current.price > 0L && incoming.price > 0L && current.price != incoming.price) {
+            val currentPlausible = current.price <= WallDiscovery.MAX_WALL_UPGRADE_PRICE
+            val incomingPlausible = incoming.price <= WallDiscovery.MAX_WALL_UPGRADE_PRICE
+            val winner = when {
+                currentPlausible && !incomingPlausible -> current
+                incomingPlausible && !currentPlausible -> incoming
+                incoming.confidence > current.confidence -> incoming
+                else -> current
+            }
+            return winner.copy(
+                listIndex = current.listIndex,
+                count = current.count ?: incoming.count,
+                title = current.title ?: incoming.title,
+            )
+        }
+        val preferred = if (incoming.confidence > current.confidence) incoming else current
+        return preferred.copy(
+            listIndex = current.listIndex,
+            count = current.count ?: incoming.count,
+            title = current.title ?: incoming.title,
+            price = preferred.price.takeIf { it > 0L } ?: current.price.takeIf { it > 0L } ?: incoming.price,
+            currency = preferred.currency.takeIf { it != UNKNOWN_CURRENCY }
+                ?: current.currency.takeIf { it != UNKNOWN_CURRENCY }
+                ?: incoming.currency,
         )
     }
 
@@ -372,13 +399,14 @@ object WallMenu {
      * when both sides lack the count the rows stay distinct: two count-less
      * rows at the same level and price can genuinely be two different walls,
      * and merging them collapsed the scan into a false "bottom reached".
+     *
+     * When BOTH rows carry identical level, normalized title, matching known
+     * count, and compatible currency, they are the same physical `Wall x N` row
+     * even if one viewport suffered a price OCR spike (e.g. 4,000,000 vs 40,000,000).
      */
     private fun sameGroup(a: WallCandidate, b: WallCandidate): Boolean {
         if (a.level <= 0 || b.level <= 0) return a.id == b.id
         if (a.level != b.level) return false
-        // An unreadable currency is not a different currency: a partial row must
-        // still fold into the identified reading of the same group, otherwise an
-        // overlapping viewport reports the same wall twice.
         if (a.currency != b.currency &&
             a.currency != UNKNOWN_CURRENCY && b.currency != UNKNOWN_CURRENCY
         ) {
@@ -387,12 +415,18 @@ object WallMenu {
         val aTitle = a.title?.let { normalize(it) }
         val bTitle = b.title?.let { normalize(it) }
         if (aTitle != null && bTitle != null && aTitle != bTitle) return false
-        // A partial row (price 0) may merge into the identified reading of the
-        // same group, but two different known prices are different rows.
-        if (a.price > 0L && b.price > 0L && a.price != b.price) return false
         if (a.count == null && b.count == null) return false
+        val sameKnownStack = a.count != null && b.count != null && a.count == b.count &&
+            (aTitle == null || bTitle == null || aTitle == bTitle)
+        if (!sameKnownStack && a.price > 0L && b.price > 0L && a.price != b.price) return false
         return a.count == b.count || a.count == null || b.count == null
     }
+
+    internal fun looksLikeHeader(text: String): Boolean =
+        isBuildings(text) && isHeroes(text)
+
+    internal fun looksLikeBuildingsPart(text: String): Boolean = isBuildings(text)
+    internal fun looksLikeHeroesPart(text: String): Boolean = isHeroes(text)
 
     private fun isBuildings(text: String): Boolean {
         val normalized = normalize(text)

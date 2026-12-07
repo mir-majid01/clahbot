@@ -285,11 +285,12 @@ data class DiagScrollStep(
     val movementObserved: Boolean,
     /** Why the trace stopped, or null while it is still running. */
     val stopReason: String? = null,
+    /** Exact rejection detail when [swipeResult] == "rejected", or null otherwise. */
+    val rejectionReason: String? = null
 ) {
-    /** True when the trace established everything it set out to establish. */
+    /** True when the trace reached a terminal stop reason (rejection, panel loss, bottom, or cap). */
     val traceComplete: Boolean
-        get() = stopReason != null &&
-            (movementObserved || stopReason!!.startsWith("the panel"))
+        get() = stopReason != null
 }
 
 /** One diagnostic session: three captures and the evidence they produced. */

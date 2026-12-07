@@ -1193,7 +1193,7 @@ class VillageProfileRepository internal constructor(
                     reconciliation = null,
                     plan = null,
                     authorization = null,
-                    lastRefusal = sessionRefusalReason(current.verification),
+                    lastRefusal = profileRefusalReason(current.activeTag),
                     updatedAtMillis = nowMillis,
                 )
             )
@@ -1203,6 +1203,16 @@ class VillageProfileRepository internal constructor(
         val evidence = current.runtime.scanEvidence
         val scan = evidence?.report
         val liveScanSessionId = evidence?.session?.id.orEmpty()
+        val affordability = scan?.let {
+            WallAffordability(
+                goldBalance = it.goldBalance,
+                elixirBalance = it.elixirBalance,
+                goldStale = it.goldStale,
+                elixirStale = it.elixirStale,
+                goldReserve = liveReserves.goldReserve,
+                elixirReserve = liveReserves.elixirReserve,
+            )
+        }
         val plan = WallPriorityQueue.plan(
             village = profile.village,
             progress = profile.progress,
@@ -1211,6 +1221,7 @@ class VillageProfileRepository internal constructor(
             scanId = scan?.scanId ?: 0L,
             sessionId = liveScanSessionId,
             preferredLevels = profile.priorityOrder,
+            affordability = affordability,
         ).let { base ->
             if (scan?.target != null && !scan.bottomReached) {
                 base.copy(
@@ -1241,6 +1252,7 @@ class VillageProfileRepository internal constructor(
             WallUpgradeAuthorization.authorize(
                 UpgradeAuthorizationRequest(
                     evidence = evidence,
+                    profileId = profile.tag,
                     candidate = candidate,
                     plan = plan,
                     reconciliation = reconciliation,
@@ -1257,7 +1269,7 @@ class VillageProfileRepository internal constructor(
             )
         } else null
 
-        val refusal = sessionRefusalReason(current.verification)
+        val refusal = profileRefusalReason(current.activeTag)
             ?: if (profile.progress.uncertain) {
                 "profile progress is uncertain; reconcile the imported snapshot before planning"
             } else {

@@ -3,18 +3,17 @@ package com.clahbot.walls.village
 /**
  * Account identity verification for Auto Walls sessions.
  *
- * Requirements from the Round 3.5 brief:
- * - An explicit active-profile selection happens BEFORE any Auto Walls work.
- * - The active profile may be verified against the in-game player tag read
- *   from the profile screen (OCR). Verification is independent from the wall
- *   scanner and never runs gestures beyond read-only observation.
- * - A mismatched tag BLOCKS the session; the user is told and nothing scans.
- * - An unreadable tag requires explicit manual confirmation and the session
- *   carries an "unverified" label thereafter.
- * - Multiple distinct readable tags are ambiguous, remain blocking and cannot
- *   be manually confirmed away.
+ * Round 4.2: the tag check is an OPTIONAL DIAGNOSTIC, not a session gate.
+ *
+ * - An explicit active-profile selection is still required before Auto Walls
+ *   work; that selection is the internal profile identity (the stored tag).
+ * - The user may optionally check the in-game player tag (OCR). The check is
+ *   read-only, independent from the wall scanner, and never runs gestures.
+ * - A failed or mismatched check is reported on the profile card as the "last
+ *   tag check" and is never allowed to block a session.
+ * - Multiple distinct readable tags are reported as ambiguous, for display.
  * - The session never silently switches profiles: changing the active tag
- *   invalidates all verification.
+ *   resets the tag-check record.
  *
  * This file is pure state + decisions; the OCR reading itself lives in the
  * device layer and feeds [PlayerTagRead] inputs in.
@@ -43,9 +42,11 @@ data class ProfileVerification(
     }
 
     /**
-     * Only [VERIFIED_OCR] and [VERIFIED_MANUAL] authorize a session.
-     * [MISMATCH] and [NONE] never authorize; [MISMATCH] additionally requires
-     * the user to re-select before anything may run.
+     * True when the last tag check matched (or was manually confirmed).
+     *
+     * Round 4.2: this is display telemetry only. It describes the optional
+     * player-tag check; it no longer authorizes or blocks an Auto Walls
+     * session. The internal profile identity does that.
      */
     val authorizesSession: Boolean
         get() = when (state) {
@@ -57,10 +58,11 @@ data class ProfileVerification(
 
     val label: String
         get() = when (state) {
-            State.NONE -> "not verified"
+            // Round 4.2: these describe the optional player-tag check only.
+            State.NONE -> "not checked (optional)"
             State.VERIFIED_OCR -> "verified (tag match)"
             State.VERIFIED_MANUAL -> "unverified (manually confirmed)"
-            State.MISMATCH -> "mismatch — wrong account?"
+            State.MISMATCH -> "tag mismatch (check only)"
             State.AMBIGUOUS -> "ambiguous player tag"
         }
 
@@ -70,7 +72,7 @@ data class ProfileVerification(
             ProfileVerification(
                 activeTag = PlayerTags.normalize(tag),
                 state = State.NONE,
-                detail = "profile selected; verification pending",
+                detail = "profile selected; tag check is optional",
             )
     }
 }
@@ -115,7 +117,7 @@ fun applyTagRead(
                     state = ProfileVerification.State.MISMATCH,
                     observedTag = current.observedTag,
                     readAttempted = true,
-                    detail = "multiple player tags were readable; the previous mismatch remains blocking" +
+                    detail = "multiple player tags were readable; the previous mismatch is still the last result" +
                         if (nowDetail.isBlank()) "" else " — $nowDetail",
                 )
             } else current.copy(
@@ -132,14 +134,14 @@ fun applyTagRead(
                     state = ProfileVerification.State.MISMATCH,
                     observedTag = current.observedTag,
                     readAttempted = true,
-                    detail = "player tag not readable on the profile screen; the previous mismatch remains blocking" +
+                    detail = "player tag not readable on the profile screen; the previous mismatch is still the last result" +
                         if (nowDetail.isBlank()) "" else " — $nowDetail",
                 )
                 ProfileVerification.State.AMBIGUOUS -> current.copy(
                     state = ProfileVerification.State.AMBIGUOUS,
                     observedTag = null,
                     readAttempted = true,
-                    detail = "player tag not readable on the profile screen; the previous ambiguous read remains blocking" +
+                    detail = "player tag not readable on the profile screen; the previous ambiguous read is still the last result" +
                         if (nowDetail.isBlank()) "" else " — $nowDetail",
                 )
                 else -> current.copy(
@@ -194,21 +196,20 @@ fun applyManualConfirm(current: ProfileVerification): ProfileVerification {
 }
 
 /**
- * Session gate used by Auto Walls entry points. Returns a refusal reason, or
- * null when the session may proceed.
+ * Session gate used by Auto Walls entry points (Round 4.2).
+ *
+ * Only the explicit selection of an imported profile is required. The internal
+ * profile identity — the normalized tag stored with the imported profile — is
+ * what the planner and the upgrade authorization use. Player-tag OCR is an
+ * optional diagnostic ([ProfileVerification] remains the "last tag check" for
+ * the card) and must never block a session: a failed or mismatched read says
+ * nothing about which imported profile the user chose.
+ *
+ * Returns a refusal reason, or null when the session may proceed.
  */
-fun sessionRefusalReason(verification: ProfileVerification): String? = when {
-    verification.activeTag == null ->
+fun profileRefusalReason(activeTag: String?): String? =
+    if (activeTag.isNullOrBlank()) {
         "select an imported village profile before starting Auto Walls"
-    verification.state == ProfileVerification.State.MISMATCH ->
-        "player tag mismatch (${verification.observedTag} ≠ ${verification.activeTag}); re-select the profile on the correct device"
-    verification.state == ProfileVerification.State.AMBIGUOUS ->
-        "multiple player tags were readable; resolve the profile screen and read the tag again"
-    verification.state == ProfileVerification.State.NONE ->
-        if (verification.readAttempted) {
-            "player tag was not readable; manually confirm the account before starting Auto Walls"
-        } else {
-            "verify the account on the profile screen before starting Auto Walls"
-        }
-    else -> null
-}
+    } else {
+        null
+    }

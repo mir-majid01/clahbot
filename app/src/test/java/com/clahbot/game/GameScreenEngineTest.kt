@@ -396,4 +396,137 @@ class GameScreenEngineTest {
             observation.forbidden.none { it.kind == "gem" }
         )
     }
+
+    // ---- Round 4.7 Issue P0 #2: corroborated HOME HUD anchors --------------
+
+    @Test
+    fun `battle only plus shop reaches corroborated HOME confidence`() {
+        val observation = engine.inspect(
+            frame(),
+            page(
+                line("Battle", 0.04f, 0.86f, 0.14f, 0.93f),
+                line("SHOP", 0.88f, 0.56f, 0.96f, 0.62f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.HOME, observation.state)
+        assertTrue(
+            "expected >= 0.60 confidence, got ${observation.confidence}",
+            observation.confidence >= 0.60f
+        )
+    }
+
+    @Test
+    fun `build only plus builder fraction reaches corroborated HOME confidence`() {
+        val observation = engine.inspect(
+            frame(),
+            page(
+                line("Build", 0.86f, 0.88f, 0.96f, 0.94f),
+                line("6/6", 0.87f, 0.72f, 0.92f, 0.77f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.HOME, observation.state)
+        assertTrue(
+            "expected >= 0.60 confidence, got ${observation.confidence}",
+            observation.confidence >= 0.60f
+        )
+    }
+
+    @Test
+    fun `auxiliary anchors without battle or build never classify as HOME`() {
+        val observation = engine.inspect(
+            frame(),
+            page(
+                line("SHOP", 0.88f, 0.56f, 0.96f, 0.62f),
+                line("6/6", 0.87f, 0.72f, 0.92f, 0.77f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.UNKNOWN, observation.state)
+        assertTrue(observation.confidence < 0.45f)
+    }
+
+    @Test
+    fun `popup with shop text still classifies as POPUP, never HOME`() {
+        val observation = engine.inspect(
+            frame(draw = { drawRedX(it) }),
+            page(
+                line("Special Shop Offer", 0.32f, 0.34f, 0.68f, 0.42f),
+                line("Limited time deal", 0.35f, 0.46f, 0.65f, 0.54f),
+                line("SHOP", 0.88f, 0.56f, 0.96f, 0.62f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.POPUP, observation.state)
+    }
+
+    @Test
+    fun `battle and menu states keep precedence over home anchors`() {
+        val battle = engine.inspect(
+            frame(),
+            page(
+                line("Surrender", 0.02f, 0.86f, 0.12f, 0.92f),
+                line("Battle ends in 2:10", 0.40f, 0.04f, 0.60f, 0.09f),
+                line("Build", 0.86f, 0.88f, 0.96f, 0.94f),
+                line("6/6", 0.87f, 0.72f, 0.92f, 0.77f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.BATTLE, battle.state)
+
+        val panel = engine.inspect(
+            frame(),
+            page(
+                line("Buildings & Heroes", 0.72f, 0.04f, 0.94f, 0.09f),
+                line("6/6", 0.72f, 0.88f, 0.78f, 0.94f),
+                line("Battle", 0.04f, 0.86f, 0.14f, 0.93f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.UPGRADE_PANEL, panel.state)
+    }
+
+    @Test
+    fun `uncorroborated single battle anchor stays below 0_60 confidence`() {
+        val observation = engine.inspect(
+            frame(),
+            page(line("Battle", 0.04f, 0.86f, 0.14f, 0.93f)),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.HOME, observation.state)
+        assertEquals(0.45f, observation.confidence, 0.001f)
+    }
+
+    @Test
+    fun `tolerant Buildings and Heroes header with red close X stays UPGRADE_PANEL instead of generic POPUP`() {
+        val observation = engine.inspect(
+            frame(draw = { drawRedX(it) }),
+            page(
+                line("Buildigs & Heroes", 0.72f, 0.04f, 0.94f, 0.09f),
+                line("Wall x 240", 0.72f, 0.34f, 0.85f, 0.40f),
+                line("4 000 000", 0.84f, 0.38f, 0.95f, 0.43f),
+                line("3/6", 0.72f, 0.88f, 0.78f, 0.94f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.UPGRADE_PANEL, observation.state)
+    }
+
+    @Test
+    fun `selected Wall stacked dock with red close X stays UPGRADE_PANEL`() {
+        val observation = engine.inspect(
+            frame(draw = { drawRedX(it) }),
+            page(
+                line("Wall", 0.32f, 0.52f, 0.38f, 0.56f),
+                line("Level 15", 0.30f, 0.56f, 0.40f, 0.60f),
+                line("Info", 0.25f, 0.74f, 0.30f, 0.78f),
+                line("Select ROW", 0.32f, 0.73f, 0.39f, 0.78f),
+                line("Upgrade MORE", 0.40f, 0.72f, 0.48f, 0.78f),
+                line("Upgrade", 0.24f, 0.88f, 0.30f, 0.92f),
+            ),
+            "com.supercell.clashofclans"
+        )
+        assertEquals(GameState.UPGRADE_PANEL, observation.state)
+    }
 }

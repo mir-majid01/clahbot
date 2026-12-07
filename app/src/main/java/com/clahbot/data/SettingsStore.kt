@@ -43,7 +43,15 @@ data class AppSettings(
     val playingEffect: TouchEffectConfig = TouchEffectConfig(),
     val hapticIntensity: String = "medium",
     val saveResultsScreenshots: Boolean = false,
-    val theme: ThemeMode = ThemeMode.DARK
+    val theme: ThemeMode = ThemeMode.DARK,
+    /**
+     * Round 4.3 Stage 3: independent optional modules. All three default to
+     * OFF. Turning a module off never deletes its saved rules, triggers or
+     * imported profiles; it only hides the module and stops its dispatch.
+     */
+    val villagePlannerEnabled: Boolean = false,
+    val screenRulesEnabled: Boolean = false,
+    val imageTriggersEnabled: Boolean = false
 )
 
 /**
@@ -89,7 +97,10 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
             playingEffect = readEffect("play"),
             hapticIntensity = prefs.getString(KEY_HAPTIC_INTENSITY, "medium") ?: "medium",
             saveResultsScreenshots = prefs.getBoolean(KEY_SAVE_RESULTS, false),
-            theme = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK)
+            theme = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK),
+            villagePlannerEnabled = prefs.getBoolean(KEY_VILLAGE_PLANNER, false),
+            screenRulesEnabled = prefs.getBoolean(KEY_SCREEN_RULES, false),
+            imageTriggersEnabled = prefs.getBoolean(KEY_IMAGE_TRIGGERS, false)
         )
     }
 
@@ -122,6 +133,9 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
             .putString(KEY_HAPTIC_INTENSITY, normalized.hapticIntensity)
             .putBoolean(KEY_SAVE_RESULTS, normalized.saveResultsScreenshots)
             .putString(KEY_THEME, normalized.theme.name)
+            .putBoolean(KEY_VILLAGE_PLANNER, normalized.villagePlannerEnabled)
+            .putBoolean(KEY_SCREEN_RULES, normalized.screenRulesEnabled)
+            .putBoolean(KEY_IMAGE_TRIGGERS, normalized.imageTriggersEnabled)
             .apply()
         writeEffect("rec", normalized.recordingEffect)
         writeEffect("play", normalized.playingEffect)
@@ -188,6 +202,10 @@ class SettingsStore private constructor(private val prefs: SharedPreferences) {
         private const val KEY_EFFECT_TRAIL = "touch_effect_trail_"
         private const val KEY_SAVE_RESULTS = "save_results_screenshots"
         private const val KEY_THEME = "theme"
+        /** Round 4.3 Stage 3: optional module switches, OFF by default. */
+        private const val KEY_VILLAGE_PLANNER = "module_village_planner"
+        private const val KEY_SCREEN_RULES = "module_screen_rules"
+        private const val KEY_IMAGE_TRIGGERS = "module_image_triggers"
 
         @Volatile
         private var instance: SettingsStore? = null

@@ -354,6 +354,170 @@ class GestureAuthorityTest {
         assertFalse("endWallTxn with no active txn returns false",
             authority.endWallTxn())
     }
+
+    // ---- Round 4.2: scoped one-shot wall transaction grants ----------------
+
+    private fun wallTxnTap(
+        sessionId: Long = 42L,
+        reason: String = GestureAuthority.WALL_SELECTION_REASON,
+        owner: String = GestureAuthority.WALL_TXN_OWNER,
+        transactionId: Long = 1L
+    ) = GestureCommand(
+        kind = GestureCommand.Kind.Tap(ScreenBox(100, 100, 200, 200)),
+        sessionId = sessionId, transactionId = transactionId,
+        frameHash = "hash", captureTimestampMillis = System.currentTimeMillis(),
+        expiresAtMillis = System.currentTimeMillis() + 10_000,
+        priority = GesturePriority.WALL_UPGRADE,
+        screenOwnership = ScreenOwnership.EXCLUSIVE,
+        cancelToken = CancelToken(),
+        owner = owner,
+        reason = reason
+    )
+
+    private fun wallObservation() = ScreenObservation(
+        state = GameState.HOME, confidence = 0.9f, hash = "hash"
+    )
+
+    @Test
+    fun `a scan navigation grant never authorises a wall row selection`() = runBlocking {
+        authority.beginScanNavigation(42L)
+        try {
+            val blocked = authority.preflightCheck(wallTxnTap(), wallObservation())
+            assertTrue("a scan grant must not imply a row tap, was $blocked",
+                blocked is PreflightResult.Blocked)
+            assertTrue(
+                (blocked as PreflightResult.Blocked).reason.contains("no fresh one-shot grant")
+            )
+        } finally {
+            authority.endScanNavigation(42L)
+        }
+    }
+
+    @Test
+    fun `a wall entry navigation grant never authorises an upgrade confirmation`() = runBlocking {
+        authority.beginWallEntryNavigation(42L)
+        try {
+            val blocked = authority.preflightCheck(
+                wallTxnTap(reason = GestureAuthority.WALL_CONFIRM_REASON),
+                wallObservation()
+            )
+            assertTrue("a navigation grant must not imply a confirm tap, was $blocked",
+                blocked is PreflightResult.Blocked)
+            assertTrue(
+                (blocked as PreflightResult.Blocked).reason.contains("wall-confirm-upgrade")
+            )
+        } finally {
+            authority.endWallEntryNavigation(42L)
+        }
+    }
+
+    @Test
+    fun `a selection grant is one shot and cannot be replayed`() = runBlocking {
+        authority.beginWallSelection(42L)
+        assertEquals(
+            PreflightResult.Allowed,
+            authority.preflightCheck(wallTxnTap(), wallObservation())
+        )
+        // No service is bound, so the command stops at the service lookup AFTER
+        // preflight. That dispatch still consumes the grant.
+        val first = authority.enqueueAndAwait(wallTxnTap(), wallObservation())
+        assertTrue("expected the service lookup, was $first", first is GestureResult.Failed)
+        assertTrue(
+            (first as GestureResult.Failed).reason.contains("accessibility service unavailable")
+        )
+
+        val replay = authority.preflightCheck(wallTxnTap(transactionId = 2L), wallObservation())
+        assertTrue("the consumed grant must not authorise a second tap, was $replay",
+            replay is PreflightResult.Blocked)
+        assertTrue(
+            (replay as PreflightResult.Blocked).reason.contains("no fresh one-shot grant")
+        )
+    }
+
+    @Test
+    fun `selection and confirmation grants are separate`() = runBlocking {
+        authority.beginWallSelection(42L)
+        assertEquals(
+            PreflightResult.Allowed,
+            authority.preflightCheck(wallTxnTap(), wallObservation())
+        )
+
+        val confirmWithoutGrant = authority.preflightCheck(
+            wallTxnTap(reason = GestureAuthority.WALL_CONFIRM_REASON, transactionId = 2L),
+            wallObservation()
+        )
+        assertTrue("selection must not approve the spend, was $confirmWithoutGrant",
+            confirmWithoutGrant is PreflightResult.Blocked)
+
+        authority.beginWallConfirm(42L)
+        assertEquals(
+            PreflightResult.Allowed,
+            authority.preflightCheck(
+                wallTxnTap(reason = GestureAuthority.WALL_CONFIRM_REASON, transactionId = 3L),
+                wallObservation()
+            )
+        )
+    }
+
+    @Test
+    fun `a grant issued to another session never authorises this session`() = runBlocking {
+        authority.beginWallSelection(99L)
+        try {
+            val blocked = authority.preflightCheck(
+                wallTxnTap(sessionId = 42L),
+                wallObservation()
+            )
+            assertTrue("a grant is session-scoped, was $blocked",
+                blocked is PreflightResult.Blocked)
+        } finally {
+            authority.endWallSelection(99L)
+        }
+    }
+
+    @Test
+    fun `cancelAll revokes every wall grant`() = runBlocking {
+        authority.beginScanNavigation(42L)
+        authority.beginWallEntryNavigation(42L)
+        authority.beginWallSelection(42L)
+        authority.beginWallConfirm(42L)
+
+        authority.cancelAll()
+
+        val selection = authority.preflightCheck(wallTxnTap(), wallObservation())
+        val confirm = authority.preflightCheck(
+            wallTxnTap(reason = GestureAuthority.WALL_CONFIRM_REASON, transactionId = 2L),
+            wallObservation()
+        )
+        assertTrue("selection grant must die with cancelAll, was $selection",
+            selection is PreflightResult.Blocked)
+        assertTrue("confirm grant must die with cancelAll, was $confirm",
+            confirm is PreflightResult.Blocked)
+    }
+
+    @Test
+    fun `cancelWallWork clears exclusive ownership revokes wall grants and turns off wall tapping`() = runBlocking {
+        authority.beginScanNavigation(42L)
+        authority.beginWallEntryNavigation(42L)
+        authority.beginWallSelection(42L)
+        authority.beginWallConfirm(42L)
+        authority.startWallTxn(42L)
+        authority.setAllowWallTapping(true)
+
+        assertTrue(authority.isOwned())
+        assertTrue(authority.wallTappingAllowed())
+
+        authority.cancelWallWork(42L)
+
+        assertFalse("wall transaction ownership must be released", authority.isOwned())
+        assertFalse("wall tapping gate must be closed on stop", authority.wallTappingAllowed())
+        assertTrue(authority.preflightCheck(wallTxnTap(), wallObservation()) is PreflightResult.Blocked)
+        assertTrue(
+            authority.preflightCheck(
+                wallTxnTap(reason = GestureAuthority.WALL_CONFIRM_REASON, transactionId = 2L),
+                wallObservation()
+            ) is PreflightResult.Blocked
+        )
+    }
 }
 
 enum class ScreenOwnership { EXCLUSIVE, SHARED }

@@ -105,7 +105,36 @@ class WallAffordabilityTest {
         )
 
         assertNull(result.affordable)
-        assertTrue(result.reason.contains("currency balance unreadable"))
+        // Round 4.4 Stage 2: an unknown payment currency has its own state,
+        // so the reason names the currency instead of claiming the counter
+        // could not be read.
+        assertTrue(result.reason.contains("payment currency is unknown"))
+    }
+
+    @Test
+    fun `a stale balance is unknown and says so`() {
+        val result = WallAffordability.evaluate(
+            candidate(),
+            gold = 9_000_000L,
+            elixir = null,
+            goldState = BalanceState.STALE,
+        )
+
+        assertNull("a stale balance never authorizes a spend", result.affordable)
+        assertTrue(result.reason.contains("stale"))
+    }
+
+    @Test
+    fun `an unverified balance is unknown and says so`() {
+        val result = WallAffordability.evaluate(
+            candidate(),
+            gold = 9_000_000L,
+            elixir = null,
+            goldState = BalanceState.READABLE_BUT_UNVERIFIED,
+        )
+
+        assertNull("a single-sample balance never authorizes a spend", result.affordable)
+        assertTrue(result.reason.contains("not independently verified"))
     }
 
     @Test

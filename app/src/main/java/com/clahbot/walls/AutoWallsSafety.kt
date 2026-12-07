@@ -14,11 +14,33 @@ object AutoWallsSafety {
         "surrender", "endbattle", "charge", "topup", "premium", "moregems"
     )
 
+    private val BUSY_BUILDER_TOKENS = listOf(
+        "allbuildersarebusy", "freeupabuilder", "completetheprevious"
+    )
+
+    private val BULK_WALL_TOKENS = listOf(
+        "addwall", "removewall", "upgradewalls", "selectedwalls"
+    )
+
     /** True when this OCR line names a premium / purchase control. */
     fun isPremiumControl(text: String): Boolean {
         val t = normalize(text)
         if (t.isEmpty()) return false
         return PREMIUM_TOKENS.any { t.contains(it) }
+    }
+
+    /** True when this line is the "All builders are BUSY!" gem-finish popup. */
+    fun isBuildersBusyPrompt(text: String): Boolean {
+        val t = normalize(text)
+        if (t.isEmpty()) return false
+        return BUSY_BUILDER_TOKENS.any { t.contains(it) }
+    }
+
+    /** True when this line indicates multi-wall bulk selection ("Add Wall", "Upgrade Walls"). */
+    fun isBulkWallSelection(text: String): Boolean {
+        val t = normalize(text)
+        if (t.isEmpty()) return false
+        return BULK_WALL_TOKENS.any { t.contains(it) }
     }
 
     /** True when this line says a resource is short ("You Need More Gold", "Buy the missing …"). */

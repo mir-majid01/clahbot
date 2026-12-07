@@ -49,7 +49,8 @@ data class AutoWallsConfig(
     val selection: WallSelectionConfig = WallSelectionConfig(),
     /** Real taps/upgrades stay OFF until device OCR + safety validation pass. */
     val allowTapping: Boolean = false,
-    val maxScrolls: Int = 4
+    val maxScrolls: Int = 4,
+    val upgradeMode: WallUpgradeMode = WallUpgradeMode.ONE_WALL,
 )
 
 /** The part of a run that survives a restart (diagnostics only, never resumed). */
@@ -90,7 +91,11 @@ class AutoWallsMachine(
         object ScrollAndScan : Action
         data class TapRow(val candidate: WallCandidate) : Action
         data class ReadConfirmation(val candidate: WallCandidate) : Action
-        data class TapConfirm(val candidate: WallCandidate) : Action
+        data class TapConfirm(
+            val candidate: WallCandidate,
+            val targetBox: OcrBox? = null,
+            val isSelectedWallDock: Boolean = false,
+        ) : Action
         data class Verify(val candidate: WallCandidate) : Action
         object Cooldown : Action
         object WaitForTrigger : Action
@@ -183,6 +188,33 @@ class AutoWallsMachine(
         return Action.TapRow(selected)
     }
 
+    /**
+     * Round 4.2 — selects ONE named row instead of the machine's own ranking.
+     *
+     * The approved single-wall flow is bound to the row the user saw in the
+     * controller. The runtime re-reads that row from a fresh frame (it never
+     * replays coordinates) and hands it here, so the machine still owns the
+     * state machine, the event log and the tapping gate — only the CHOICE of
+     * row comes from the approval instead of from [WallSelection.select].
+     *
+     * [rows] are the rows of the frame the approved row was found on; they
+     * become the verification baseline, exactly like [onRows] does.
+     */
+    fun onApprovedRow(rows: List<WallCandidate>, row: WallCandidate): Action {
+        if (state != AutoWallsState.SCANNING_WALLS) return unexpected()
+        lastRows = rows
+        candidate = row
+        enter(AutoWallsState.SELECTING_WALL)
+        emit(WallEvent(WallEventStatus.DETECTED, row.level, row.price, row.currency))
+        emit(WallEvent(WallEventStatus.SELECTED, row.level, row.price, row.currency))
+        if (!config.allowTapping) {
+            enter(AutoWallsState.SAFETY_BLOCKED)
+            return Action.Stop(state, "tapping is disabled until device verification")
+        }
+        enter(AutoWallsState.VALIDATING_CONFIRMATION)
+        return Action.TapRow(row)
+    }
+
     fun onRowTapResult(ok: Boolean): Action {
         if (state != AutoWallsState.VALIDATING_CONFIRMATION) return unexpected()
         val c = candidate ?: return unexpected()
@@ -194,7 +226,21 @@ class AutoWallsMachine(
         return Action.ReadConfirmation(c)
     }
 
-    fun onConfirmation(lines: List<OcrLine>, currencyAt: (OcrBox) -> String? = { null }): Action {
+    /**
+     * The game showed its own confirmation dialog.
+     *
+     * [allowFinalTap] is the Round 4.4 Stage 5 kill switch for the LAST tap of
+     * the flow. When it is false the dialog is still validated (that is the
+     * evidence that the row selection and the intermediate panel work), but the
+     * machine stops BEFORE the spend and records a safety stop instead of an
+     * attempt. The user sees exactly which wall was selected and can confirm
+     * the upgrade by hand.
+     */
+    fun onConfirmation(
+        lines: List<OcrLine>,
+        allowFinalTap: Boolean = true,
+        currencyAt: (OcrBox) -> String? = { null }
+    ): Action {
         if (state != AutoWallsState.VALIDATING_CONFIRMATION) return unexpected()
         val c = candidate ?: return unexpected()
         if (lines.isEmpty()) {
@@ -225,9 +271,23 @@ class AutoWallsMachine(
                     enter(AutoWallsState.SAFETY_BLOCKED)
                     return Action.Stop(state, "tapping is disabled until device verification")
                 }
+                if (!allowFinalTap) {
+                    // Round 4.4 Stage 5: the final game confirmation tap stays
+                    // disabled until device validation proves the selection and
+                    // the intermediate panel. The row IS selected and the
+                    // dialog IS validated; only the spend tap is withheld.
+                    val reason = WallConfirmPolicy.FINAL_CONFIRMATION_DISABLED_REASON
+                    enter(AutoWallsState.SAFETY_BLOCKED)
+                    emit(
+                        WallEvent(
+                            WallEventStatus.SAFETY_STOPPED, c.level, r.price, r.currency, reason
+                        )
+                    )
+                    return Action.Stop(state, reason)
+                }
                 emit(WallEvent(WallEventStatus.ATTEMPTED, c.level, r.price, r.currency))
                 enter(AutoWallsState.EXECUTING_UPGRADE)
-                Action.TapConfirm(c)
+                Action.TapConfirm(c, r.buttonBox, r.isSelectedWallDock)
             }
         }
     }

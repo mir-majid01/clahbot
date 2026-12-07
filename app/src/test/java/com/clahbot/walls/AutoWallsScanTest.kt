@@ -97,9 +97,18 @@ class AutoWallsScanTest {
         strategy: WallSelectionStrategy = WallSelectionStrategy.CHEAPEST_FIRST,
         customOrder: List<WallCriterion> = emptyList(),
         currency: WallCurrency = WallCurrency.BOTH,
-        minConfidence: Float = 0.6f
+        minConfidence: Float = 0.6f,
+        preferredCurrency: WallPreferredCurrency = WallPreferredCurrency.BOTH_AUTOMATIC,
+        smartCurrency: Boolean = false,
     ) = AutoWallsConfig(
-        selection = WallSelectionConfig(strategy, customOrder, currency, minConfidence)
+        selection = WallSelectionConfig(
+            strategy = strategy,
+            customOrder = customOrder,
+            currency = currency,
+            minConfidence = minConfidence,
+            preferredCurrency = preferredCurrency,
+            smartCurrency = smartCurrency,
+        )
     )
 
     // ---- balances and affordable walls --------------------------------------
@@ -462,6 +471,71 @@ class AutoWallsScanTest {
     }
 
     @Test
+    fun `a stale balance never makes the selected row look affordable`() {
+        // Round 4.4 Stage 2: the old code handed the carried balance straight
+        // to the affordability check, so a stale reading could authorize a
+        // spend. The state now travels with the value.
+        val report = AutoWallsScan.analyzeScan(
+            rows = listOf(row(17, 2_500_000L, "gold", count = 317)),
+            frame = fourWalls(),
+            config = config(),
+            counters = WallCounters.Reading(gold = 2_500_000L, goldStale = true),
+            builder = BuilderDetection.Reading(BuilderDetection.Status.UNCERTAIN),
+            viewports = 1,
+            bottomReached = true,
+            scanNote = null,
+            at = 46L
+        )
+
+        assertEquals(BalanceState.STALE, report.goldState)
+        assertEquals(BalanceState.UNREADABLE, report.elixirState)
+        assertNull("a stale balance is unknown, not affordable", report.selectedAffordable)
+        assertTrue(report.selectedAffordability.contains("stale"))
+        assertTrue(report.goldStateReason.contains("stale"))
+    }
+
+    @Test
+    fun `an unverified balance never makes the selected row look affordable`() {
+        val report = AutoWallsScan.analyzeScan(
+            rows = listOf(row(17, 2_500_000L, "gold", count = 317)),
+            frame = fourWalls(),
+            config = config(),
+            counters = WallCounters.Reading(gold = 2_500_000L),
+            builder = BuilderDetection.Reading(BuilderDetection.Status.UNCERTAIN),
+            viewports = 1,
+            bottomReached = true,
+            scanNote = null,
+            at = 47L
+        )
+
+        assertEquals(BalanceState.READABLE_BUT_UNVERIFIED, report.goldState)
+        assertNull(report.selectedAffordable)
+        assertTrue(report.selectedAffordability.contains("not independently verified"))
+    }
+
+    @Test
+    fun `a verified balance may make the selected row affordable`() {
+        val report = AutoWallsScan.analyzeScan(
+            rows = listOf(row(17, 2_500_000L, "gold", count = 317)),
+            frame = fourWalls(),
+            config = config(),
+            counters = WallCounters.Reading(
+                gold = 2_500_000L,
+                goldVerified = true
+            ),
+            builder = BuilderDetection.Reading(BuilderDetection.Status.UNCERTAIN),
+            viewports = 1,
+            bottomReached = true,
+            scanNote = null,
+            at = 48L
+        )
+
+        assertEquals(BalanceState.READABLE_AND_VERIFIED, report.goldState)
+        assertEquals(true, report.selectedAffordable)
+        assertTrue(report.selectedAffordability.contains("affordable"))
+    }
+
+    @Test
     fun `a missing wall list is refused instead of scanned blindly`() {
         val report = AutoWallsScan.listNotDetected(
             AutoWallsScan.GAME_PACKAGE,
@@ -517,5 +591,138 @@ class AutoWallsScanTest {
         assertEquals(5, loaded.builderTotal)
         assertEquals(4, loaded.builderBusy)
         assertEquals(0.90f, loaded.builderConfidence, 0.0001f)
+    }
+
+    // ---- Round 4.4 Stage 6: the currency choice in the report ---------------
+
+    @Test
+    fun `the report names the chosen currency and the reason`() {
+        val report = AutoWallsScan.analyze(
+            villageWithWalls(),
+            config(preferredCurrency = WallPreferredCurrency.GOLD_FIRST),
+            at = 60L
+        )
+        assertEquals(WallPreferredCurrency.GOLD_FIRST, report.preferredCurrency)
+        assertFalse(report.smartCurrency)
+        assertEquals(WallCurrency.GOLD, report.currencyPreference)
+        assertTrue(report.currencyReason.contains("Gold first"))
+    }
+
+    @Test
+    fun `a gold preference makes the gold row win over the cheaper elixir row`() {
+        // The four rows: the cheapest is the 500k elixir wall, the only gold
+        // row is the 2.5M one.
+        val report = AutoWallsScan.analyze(
+            fourWalls(),
+            config(preferredCurrency = WallPreferredCurrency.GOLD_FIRST),
+            at = 61L
+        )
+        assertEquals("gold", report.selected?.currency)
+        assertEquals(17, report.selected?.level)
+        assertEquals(WallCurrency.GOLD, report.currencyPreference)
+    }
+
+    @Test
+    fun `the smart choice picks the currency with more room after the reserve`() {
+        val report = AutoWallsScan.analyze(
+            villageWithWalls(),
+            config(
+                preferredCurrency = WallPreferredCurrency.BOTH_AUTOMATIC,
+                smartCurrency = true
+            ),
+            at = 62L,
+            reserves = WallTriggerConfig(goldReserve = 1_000_000L, elixirReserve = 1_000_000L)
+        )
+        // The village frame reads gold 5M and elixir 2M, but only ONCE each:
+        // a single sample is not verified, so the automatic choice cannot be
+        // made and no preference is claimed.
+        assertTrue(report.smartCurrency)
+        assertNull("an unverified balance must not decide the currency", report.currencyPreference)
+        assertTrue(report.currencyReason.contains("no verified balance"))
+    }
+
+    @Test
+    fun `the currency preference survives the disk round trip`() {
+        val repo = repository()
+        val report = AutoWallsScan.analyze(
+            fourWalls(),
+            config(preferredCurrency = WallPreferredCurrency.ELIXIR_FIRST, smartCurrency = true),
+            at = 63L
+        )
+        repo.saveScan(report)
+
+        val loaded = repo.loadScan()
+        assertNotNull(loaded)
+        loaded!!
+        assertEquals(WallPreferredCurrency.ELIXIR_FIRST, loaded.preferredCurrency)
+        assertTrue(loaded.smartCurrency)
+        assertEquals(WallCurrency.ELIXIR, loaded.currencyPreference)
+        assertTrue(loaded.currencyReason.isNotBlank())
+    }
+
+    @Test
+    fun `an old scan file without a currency preference loads as no preference`() {
+        val repo = repository()
+        scanFile.writeText(
+            """
+            {"at":123,"foregroundPackage":"com.supercell.clashofclans","gameForeground":true,
+             "captured":true,"frameWidth":1080,"frameHeight":2400,"lineCount":3,
+             "candidates":[],"eligible":[],"selected":null,"reason":null,
+             "strategy":"CHEAPEST_FIRST","currency":"BOTH","minConfidence":0.6}
+            """.trimIndent()
+        )
+        val loaded = repo.loadScan()
+        assertNotNull(loaded)
+        loaded!!
+        assertEquals(WallPreferredCurrency.BOTH_AUTOMATIC, loaded.preferredCurrency)
+        assertFalse(loaded.smartCurrency)
+        assertNull(loaded.currencyPreference)
+    }
+
+    // ---- Round 4.4 Stage 7: clearing the scan history ----------------------
+
+    @Test
+    fun `clearing the scan history removes the scan and keeps the settings`() {
+        val repo = repository()
+        repo.saveConfig(
+            AutoWallsConfig(
+                enabled = true,
+                selection = WallSelectionConfig(
+                    preferredCurrency = WallPreferredCurrency.GOLD_FIRST,
+                    smartCurrency = true
+                )
+            )
+        )
+        repo.saveScan(AutoWallsScan.analyze(fourWalls(), config(), at = 70L))
+        repo.record(WallEvent(WallEventStatus.VERIFIED, 13, 500_000, "elixir"))
+        repo.saveTrigger(
+            WallTriggerState(
+                config = WallTriggerConfig(goldReserve = 2_000_000L),
+                counters = WallTriggerCounters(attacksSinceVerified = 4)
+            )
+        )
+
+        val cleared = repo.clearScanHistory()
+
+        assertTrue(cleared.removedScan)
+        assertTrue(cleared.removedOutcomes)
+        assertNull("the last scan report is gone", repo.loadScan())
+        assertTrue("the recorded outcomes are gone", repo.history().isEmpty())
+        // The preferences, the reserves and the macro counters are kept.
+        val config = repo.loadConfig()
+        assertTrue(config.enabled)
+        assertEquals(WallPreferredCurrency.GOLD_FIRST, config.selection.preferredCurrency)
+        assertTrue(config.selection.smartCurrency)
+        val trigger = repo.loadTrigger()
+        assertEquals(2_000_000L, trigger.config.goldReserve)
+        assertEquals(4, trigger.counters.attacksSinceVerified)
+    }
+
+    @Test
+    fun `clearing an empty history is honest about it`() {
+        val cleared = repository().clearScanHistory()
+        assertFalse(cleared.anything)
+        assertFalse(cleared.removedScan)
+        assertFalse(cleared.removedOutcomes)
     }
 }

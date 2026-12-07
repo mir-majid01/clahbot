@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import com.clahbot.R
 import com.clahbot.data.AppEventLog
 import com.clahbot.game.GameScreenEngine
 import com.clahbot.gesture.GestureAuthority
+import com.clahbot.gesture.ScanGate
 import com.clahbot.results.AppResultsReader
 import com.clahbot.ui.MainActivity
 import com.clahbot.ui.design.AcChoiceRow
@@ -63,6 +66,7 @@ import com.clahbot.ui.design.AcPrimaryButton
 import com.clahbot.ui.design.AcSectionLabel
 import com.clahbot.ui.design.AcSegmented
 import com.clahbot.ui.design.AcSurface
+import com.clahbot.ui.design.AcSwitchRow
 import com.clahbot.ui.design.AcTextAction
 import com.clahbot.ui.design.AcTone
 import com.clahbot.ui.design.Ds
@@ -73,10 +77,16 @@ import com.clahbot.walls.AutoWallsRepository
 import com.clahbot.walls.AutoWallsScan
 import com.clahbot.walls.AutoWallsScanReport
 import com.clahbot.walls.AutoWallsScanner
+import com.clahbot.walls.BalanceState
+import com.clahbot.walls.ScanOutcome
+import com.clahbot.walls.WallBudget
+import com.clahbot.walls.WallCurrencyPolicy
+import com.clahbot.walls.WallUpgradeMode
 import com.clahbot.walls.village.VillageProfileRepository
 import com.clahbot.walls.WallCandidate
 import com.clahbot.walls.WallCriterion
 import com.clahbot.walls.WallCurrency
+import com.clahbot.walls.WallPreferredCurrency
 import com.clahbot.walls.WallRowState
 import com.clahbot.walls.WallSelectionStrategy
 import java.text.SimpleDateFormat
@@ -120,6 +130,8 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
     var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
     var countdown by remember { mutableStateOf(0) }
     var scanning by remember { mutableStateOf(false) }
+    // Round 4.4 Stage 7: the clear-history confirmation.
+    var showClearHistory by rememberSaveable { mutableStateOf(false) }
     // Reserves live in the trigger state, which already persists them; the card
     // only surfaces them (display-only until execution exists).
     var trigger by remember { mutableStateOf(repository.loadTrigger()) }
@@ -155,19 +167,41 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
     }
 
     /**
-     * Saves a reserve the user typed. The value is only read by the display-only
-     * dry-run line; nothing here authorizes a tap. The trigger counters are
-     * preserved because the whole state is written back.
+     * Saves numeric reserve or cap settings from dashboard spending controls.
+     * Optional caps accept blank / 0 to mean "no cap".
      */
-    fun persistReserve(gold: Boolean, text: String) {
-        val amount = (AutoWallsDryRun.parseAmount(text) ?: 0L).coerceAtLeast(0L)
-        val next = if (gold) {
-            trigger.copy(config = trigger.config.copy(goldReserve = amount))
-        } else {
-            trigger.copy(config = trigger.config.copy(elixirReserve = amount))
-        }
+    fun updateTriggerConfig(transform: (com.clahbot.walls.WallTriggerConfig) -> com.clahbot.walls.WallTriggerConfig) {
+        val next = trigger.copy(config = transform(trigger.config))
         trigger = next
         repository.saveTrigger(next)
+    }
+
+    fun parseOptionalAmount(text: String): Long? {
+        if (text.isBlank()) return null
+        val parsed = AutoWallsDryRun.parseAmount(text)?.coerceAtLeast(0L)
+        return parsed?.takeIf { it > 0L }
+    }
+
+    fun persistReserve(gold: Boolean, text: String) {
+        val amount = (AutoWallsDryRun.parseAmount(text) ?: 0L).coerceAtLeast(0L)
+        updateTriggerConfig { cfg ->
+            if (gold) cfg.copy(goldReserve = amount) else cfg.copy(elixirReserve = amount)
+        }
+    }
+
+    /**
+     * Round 4.4 Stage 7: clears the scan history and everything derived from
+     * the last scan, then refreshes this screen.
+     *
+     * The configuration (including the currency preference), the trigger
+     * settings and the imported village profiles are kept: only the scan
+     * history, the last scan report and the retained builder reading go.
+     */
+    fun clearHistory() {
+        val cleared = repository.clearScanHistory()
+        report = repository.loadScan()
+        history = repository.history()
+        AppEventLog.log("auto-walls-2.0 scan history cleared: $cleared")
     }
 
     fun startScan() {
@@ -382,18 +416,149 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
 
             AcDivider()
 
-            // --- Payment ------------------------------------------------------------
-            AcSectionLabel("PAYMENT PREFERENCE")
+            // --- Upgrade Mode -------------------------------------------------------
+            AcSectionLabel("UPGRADE MODE")
             AcSegmented(
-                options = WallCurrency.entries.map { currency ->
+                options = WallUpgradeMode.entries.map { mode ->
                     AcOption(
-                        label = AutoWallsScan.currencyLabel(currency),
-                        selected = config.selection.currency == currency,
+                        label = if (mode == WallUpgradeMode.ONE_WALL) "One wall (default)" else mode.label,
+                        selected = config.upgradeMode == mode,
                     ) {
-                        persist(config.copy(selection = config.selection.copy(currency = currency)))
+                        persist(config.copy(upgradeMode = mode))
                     }
                 },
             )
+            Text(
+                if (config.upgradeMode == WallUpgradeMode.ONE_WALL) {
+                    "Upgrades one eligible wall and stops."
+                } else {
+                    "Upgrades individual walls one by one until reserves, caps, wall limit, or builders stop."
+                },
+                fontSize = 9.5.sp,
+                color = Color(Ds.MUTED),
+                modifier = Modifier.padding(top = 3.dp),
+            )
+
+            AcDivider()
+
+            // --- Currency Preference ------------------------------------------------
+            AcSectionLabel("CURRENCY PREFERENCE")
+            val activeCurrencyPolicy = WallCurrencyPolicy.fromSelection(config.selection)
+            AcSegmented(
+                options = WallCurrencyPolicy.entries.map { policy ->
+                    AcOption(
+                        label = policy.label,
+                        selected = activeCurrencyPolicy == policy,
+                    ) {
+                        persist(config.copy(selection = policy.toSelectionConfig(config.selection)))
+                    }
+                },
+            )
+            if (activeCurrencyPolicy == WallCurrencyPolicy.SMART_SELECTION) {
+                Spacer(Modifier.height(6.dp))
+                AcSectionLabel("TIE-BREAKER ORDER", "when spendable amounts match")
+                AcSegmented(
+                    options = WallPreferredCurrency.entries.map { preference ->
+                        AcOption(
+                            label = preference.label,
+                            selected = config.selection.preferredCurrency == preference,
+                        ) {
+                            persist(
+                                config.copy(
+                                    selection = config.selection.copy(preferredCurrency = preference)
+                                )
+                            )
+                        }
+                    },
+                )
+            }
+            report?.let { scan ->
+                val budgetPreview = WallBudget.snapshot(
+                    config = config,
+                    trigger = trigger.config,
+                    counters = com.clahbot.walls.WallCounters.Reading(
+                        gold = scan.goldBalance,
+                        elixir = scan.elixirBalance,
+                        goldStale = scan.goldStale || scan.goldState != BalanceState.READABLE_AND_VERIFIED,
+                        elixirStale = scan.elixirStale || scan.elixirState != BalanceState.READABLE_AND_VERIFIED,
+                    ),
+                )
+                Text(
+                    budgetPreview.budgetLine(),
+                    fontSize = 9.5.sp,
+                    color = Color(Ds.LINK),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            AcDivider()
+
+            // --- Resource Protection & Limits ---------------------------------------
+            AcSectionLabel("RESOURCE PROTECTION & RUN LIMITS")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReserveField(
+                    label = "Min Gold reserve",
+                    value = AutoWallsDryRun.formatAmount(trigger.config.goldReserve),
+                    onChange = { persistReserve(gold = true, text = it) },
+                    modifier = Modifier.weight(1f),
+                )
+                ReserveField(
+                    label = "Min Elixir reserve",
+                    value = AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
+                    onChange = { persistReserve(gold = false, text = it) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            AcSwitchRow(
+                title = "Use all verified resources above reserves",
+                subtitle = "Spends all live verified Gold/Elixir down to your reserves (subject to total/wall caps).",
+                checked = trigger.config.useAllAvailableAboveReserves,
+                onCheckedChange = { checked ->
+                    updateTriggerConfig { cfg -> cfg.copy(useAllAvailableAboveReserves = checked) }
+                },
+            )
+            if (!trigger.config.useAllAvailableAboveReserves) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReserveField(
+                        label = "Max Gold / run (blank = no cap)",
+                        value = trigger.config.maxGoldSpendPerRun?.let { AutoWallsDryRun.formatAmount(it) }.orEmpty(),
+                        onChange = { raw ->
+                            updateTriggerConfig { cfg -> cfg.copy(maxGoldSpendPerRun = parseOptionalAmount(raw)) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReserveField(
+                        label = "Max Elixir / run (blank = no cap)",
+                        value = trigger.config.maxElixirSpendPerRun?.let { AutoWallsDryRun.formatAmount(it) }.orEmpty(),
+                        onChange = { raw ->
+                            updateTriggerConfig { cfg -> cfg.copy(maxElixirSpendPerRun = parseOptionalAmount(raw)) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReserveField(
+                    label = "Max walls / run (blank = no cap)",
+                    value = trigger.config.maxUpgradesPerRun?.toString().orEmpty(),
+                    onChange = { raw ->
+                        val count = raw.trim().toIntOrNull()?.takeIf { it > 0 }
+                        updateTriggerConfig { cfg -> cfg.copy(maxUpgradesPerRun = count) }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                ReserveField(
+                    label = "Max total spend / run",
+                    value = trigger.config.maxTotalSpendPerRun?.let { AutoWallsDryRun.formatAmount(it) }.orEmpty(),
+                    onChange = { raw ->
+                        updateTriggerConfig { cfg -> cfg.copy(maxTotalSpendPerRun = parseOptionalAmount(raw)) }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             AcDivider()
 
@@ -407,17 +572,18 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Upgrade taps locked",
+                        "One-click Run AutoClash safety policy",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(Ds.SUCCESS),
                         modifier = Modifier.weight(1f),
                     )
-                    AcChip("allowTapping=false", AcTone.SUCCESS)
+                    AcChip(config.upgradeMode.label.uppercase(Locale.US), AcTone.SUCCESS)
                 }
                 Text(
-                    "A scan may scroll the wall list through GestureAuthority to inspect it. " +
-                        "It never selects a row and never sends an upgrade tap.",
+                    "Press Run AutoClash in the floating controller to execute your selected policy without " +
+                        "a separate manual approval loop. Bulk wall controls, Wall Rings, Gems, and offer " +
+                        "purchases are always blocked.",
                     fontSize = 9.5.sp,
                     color = Color(Ds.MUTED),
                     modifier = Modifier.padding(top = 3.dp),
@@ -429,9 +595,7 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
             // --- Advanced settings (collapsed by default) ---------------------------
             AcDisclosureHeader(
                 title = "Advanced settings",
-                summary = "OCR confidence " + AutoWallsScan.confidenceLabel(config.selection.minConfidence) +
-                    " · reserves " + AutoWallsDryRun.formatAmount(trigger.config.goldReserve) +
-                    "/" + AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
+                summary = "OCR confidence " + AutoWallsScan.confidenceLabel(config.selection.minConfidence),
                 expanded = advancedOpen,
                 onToggle = { advancedOpen = !advancedOpen },
             )
@@ -473,27 +637,6 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
                             inactiveTrackColor = Color(Ds.BUTTON)
                         )
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ReserveField(
-                            label = "Gold reserve",
-                            value = AutoWallsDryRun.formatAmount(trigger.config.goldReserve),
-                            onChange = { persistReserve(gold = true, text = it) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReserveField(
-                            label = "Elixir reserve",
-                            value = AutoWallsDryRun.formatAmount(trigger.config.elixirReserve),
-                            onChange = { persistReserve(gold = false, text = it) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Text(
-                        "Reserves are display-only: they feed the dry-run line below and never authorize an upgrade.",
-                        fontSize = 9.sp,
-                        color = Color(Ds.MUTED),
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
                 }
             }
 
@@ -531,6 +674,21 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
                             )
                         }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    // Round 4.4 Stage 7: the scan history can be cleared here
+                    // as well as in the floating controller. It asks first and
+                    // it is locked while a scan is actually running.
+                    val clearingLocked = scanning || ScanGate.isActive()
+                    AcTextAction(
+                        label = if (clearingLocked) {
+                            "Clear scan history - a scan is running"
+                        } else {
+                            "Clear scan history"
+                        },
+                        enabled = !clearingLocked,
+                        destructive = true,
+                        onClick = { showClearHistory = true },
+                    )
                 }
             }
 
@@ -617,6 +775,33 @@ fun AcAutoWalls2Section(repository: AutoWallsRepository, scope: CoroutineScope) 
             }
         }
     }
+
+    // Round 4.4 Stage 7: the clear-history confirmation. Nothing is removed
+    // before the user agrees.
+    if (showClearHistory) {
+        AlertDialog(
+            onDismissRequest = { showClearHistory = false },
+            title = { Text("Clear scan history?") },
+            text = {
+                Text(
+                    "This removes the last scan, its wall rows and the recorded outcomes. " +
+                        "Your imported village, preferences, currency settings and macro data " +
+                        "are kept.",
+                    fontSize = 12.sp,
+                    color = Color(Ds.MUTED),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearHistory = false
+                    clearHistory()
+                }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistory = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 private fun snapConfidence(value: Float): Float =
@@ -639,11 +824,23 @@ private fun scanSummary(report: AutoWallsScanReport?): ScanResult {
             AcTone.DANGER,
         )
     }
-    if (rows == 0 || report.viewports <= 0) {
+    if (report.viewports <= 0) {
         return ScanResult(
             "Scan failed — wall list not detected",
             report.reason ?: "No wall row was readable on that screen.",
             AcTone.DANGER,
+        )
+    }
+    if (rows == 0) {
+        val headline = if (report.outcome == ScanOutcome.VERIFIED_EMPTY) {
+            "Open menu scanned (${report.viewports} view(s)) — no walls in list"
+        } else {
+            "Open menu visible — no walls in ${report.viewports} scanned viewport(s)"
+        }
+        return ScanResult(
+            headline,
+            report.scanNote?.takeIf { it.isNotBlank() } ?: report.reason.orEmpty(),
+            AcTone.WARN,
         )
     }
     val pieces = report.candidates.sumOf { it.count ?: 0 }
@@ -688,11 +885,27 @@ private fun ReserveField(
     )
 }
 
-/** One line per readable counter: the balance and the walls it could pay for. */
+/** One line per readable counter: the balance and the walls it could pay for when verified. */
 private fun balancesText(scan: AutoWallsScanReport): String? {
     val parts = buildList {
-        scan.goldBalance?.let { add("Gold ${AutoWallsScan.priceLabel(it)} → ${scan.affordableGold} walls") }
-        scan.elixirBalance?.let { add("Elixir ${AutoWallsScan.priceLabel(it)} → ${scan.affordableElixir} walls") }
+        scan.goldBalance?.let {
+            val verified = !scan.goldStale && scan.goldState == BalanceState.READABLE_AND_VERIFIED
+            val suffix = if (verified && scan.affordableGold != null) {
+                " -> ${scan.affordableGold} walls"
+            } else {
+                " (${scan.goldState.label})"
+            }
+            add("Gold ${AutoWallsScan.priceLabel(it)}$suffix")
+        }
+        scan.elixirBalance?.let {
+            val verified = !scan.elixirStale && scan.elixirState == BalanceState.READABLE_AND_VERIFIED
+            val suffix = if (verified && scan.affordableElixir != null) {
+                " -> ${scan.affordableElixir} walls"
+            } else {
+                " (${scan.elixirState.label})"
+            }
+            add("Elixir ${AutoWallsScan.priceLabel(it)}$suffix")
+        }
     }
     return parts.joinToString(" · ").ifEmpty { null }
 }

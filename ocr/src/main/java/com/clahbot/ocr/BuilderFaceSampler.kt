@@ -66,15 +66,17 @@ class BitmapBuilderFaceSampler(private val bitmap: Bitmap) : BuilderFaceSampler 
         if (fractionBox.height < BuilderFaceSearch.MIN_BADGE_HEIGHT) return null
 
         val baseSide = (fractionBox.height * BuilderFaceSearch.FACE_SIDE_FACTOR).toInt()
-        if (baseSide < BuilderFaceSearch.MIN_FACE_SIDE) return null
+        if ((baseSide * BuilderFaceSearch.PORTRAIT_SCALES.last()).toInt() < BuilderFaceSearch.MIN_FACE_SIDE) {
+            return null
+        }
         val centreX = fractionBox.centerX
         val bottom =
             fractionBox.top + (fractionBox.height * BuilderFaceSearch.FACE_BOTTOM_OVERLAP).toInt()
-        val search = (baseSide * BuilderFaceSearch.SEARCH_FRACTION).toInt().coerceAtLeast(2)
+        val search = (baseSide * maxOf(BuilderFaceSearch.SEARCH_FRACTION, 1.0f)).toInt().coerceAtLeast(2)
 
         // Only the window the search can reach is copied out of the frame: a full
         // frame copy would be megabytes per badge.
-        val maxSide = (baseSide * BuilderFaceSearch.MAX_SCALE).toInt()
+        val maxSide = (baseSide * BuilderFaceSearch.SEARCH_REGION_MAX_SCALE).toInt()
         val regionLeft = (centreX - maxSide / 2 - search - 1).coerceAtLeast(0)
         val regionTop = (bottom - maxSide - search - 1).coerceAtLeast(0)
         val regionRight = (centreX + maxSide / 2 + search + 1).coerceAtMost(bitmap.width)

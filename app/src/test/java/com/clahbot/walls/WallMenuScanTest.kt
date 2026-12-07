@@ -389,4 +389,22 @@ class WallMenuScanTest {
     fun `an empty signature never counts as unchanged`() {
         assertFalse(WallMenu.framesUnchanged(emptyList(), emptyList()))
     }
+
+    @Test
+    fun `conflicting price spike on same L16 x240 wall group collapses into one row instead of 480 pieces`() {
+        val valid = candidate(
+            16, count = 240, price = 4_000_000L, currency = "elixir", confidence = 0.9f, title = "Wall x 240"
+        )
+        val corrupted = candidate(
+            16, count = 240, price = 40_000_000L, currency = "elixir", confidence = 0.9f, title = "Wall x 240"
+        )
+
+        val merged = WallMenu.merge(listOf(valid), listOf(corrupted))
+
+        assertEquals(1, merged.rows.size)
+        assertEquals(240, merged.rows.single().count)
+        assertEquals(4_000_000L, merged.rows.single().price)
+        assertEquals(0, merged.added)
+        assertTrue(merged.atBottom)
+    }
 }

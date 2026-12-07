@@ -42,4 +42,59 @@ class SettingsStoreTest {
         relaunched.update { it.copy(hapticFeedback = true) }
         assertTrue(store(prefs).settings.value.hapticFeedback)
     }
+
+    @Test
+    fun optionalModulesAreOffByDefault() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("settings_store_modules_test", Context.MODE_PRIVATE)
+
+        val settings = store(prefs).settings.value
+
+        assertFalse("Village Planner must be opt-in", settings.villagePlannerEnabled)
+        assertFalse("Screen Rules must be opt-in", settings.screenRulesEnabled)
+        assertFalse("Image Triggers must be opt-in", settings.imageTriggersEnabled)
+    }
+
+    @Test
+    fun enablingAModulePersistsWithoutTouchingOtherSettings() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("settings_store_modules_test", Context.MODE_PRIVATE)
+
+        val first = store(prefs)
+        first.update {
+            it.copy(
+                villagePlannerEnabled = true,
+                screenRulesEnabled = true,
+                imageTriggersEnabled = true,
+                hapticFeedback = false,
+            )
+        }
+
+        val relaunched = store(prefs).settings.value
+        assertTrue(relaunched.villagePlannerEnabled)
+        assertTrue(relaunched.screenRulesEnabled)
+        assertTrue(relaunched.imageTriggersEnabled)
+        assertFalse("an unrelated setting must not be reset", relaunched.hapticFeedback)
+    }
+
+    @Test
+    fun disablingAModuleKeepsTheOtherModules() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("settings_store_modules_test", Context.MODE_PRIVATE)
+
+        val first = store(prefs)
+        first.update {
+            it.copy(
+                villagePlannerEnabled = true,
+                screenRulesEnabled = true,
+                imageTriggersEnabled = true,
+            )
+        }
+        first.update { it.copy(screenRulesEnabled = false) }
+
+        val relaunched = store(prefs).settings.value
+        assertTrue(relaunched.villagePlannerEnabled)
+        assertFalse(relaunched.screenRulesEnabled)
+        assertTrue(relaunched.imageTriggersEnabled)
+    }
 }

@@ -133,6 +133,7 @@ class WallUpgradeAuthorizationTest {
         candidate: WallCandidate = candidate(),
         report: AutoWallsScanReport = report(candidate),
         plan: WallQueuePlan = planFor(candidate),
+        profileId: String = "#QP2YG0JRJ",
         verification: ProfileVerification = verified(),
         sessionProfileTag: String? = "#QP2YG0JRJ",
         buildersConfirmed: Boolean = true,
@@ -161,6 +162,7 @@ class WallUpgradeAuthorizationTest {
         ),
         candidate = candidate,
         plan = plan,
+        profileId = profileId,
         verification = verification,
         sessionProfileTag = sessionProfileTag,
         buildersConfirmed = buildersConfirmed,
@@ -212,7 +214,10 @@ class WallUpgradeAuthorizationTest {
     // --- profile gates ------------------------------------------------------------
 
     @Test
-    fun `a mismatched tag blocks`() {
+    fun `a mismatched tag check is telemetry and does not block`() {
+        // Round 4.2: the OCR check is optional. A mismatch is shown on the
+        // profile card, but the internal profile id still authorizes the
+        // planned village.
         val mismatch = ProfileVerification(
             activeTag = "#QP2YG0JRJ",
             state = ProfileVerification.State.MISMATCH,
@@ -221,12 +226,15 @@ class WallUpgradeAuthorizationTest {
 
         val decision = authorize(request(verification = mismatch))
 
-        assertFalse(decision.allowed)
-        assertTrue(decision.failedChecks.any { it.name == "profile verified" })
+        assertAllowed(decision)
+        assertTrue(
+            "authorization must not contain the old OCR gate",
+            decision.checks.none { it.name == "profile verified" }
+        )
     }
 
     @Test
-    fun `an unverified profile blocks`() {
+    fun `an unchecked tag does not block`() {
         val none = ProfileVerification(
             activeTag = "#QP2YG0JRJ",
             state = ProfileVerification.State.NONE,
@@ -234,30 +242,24 @@ class WallUpgradeAuthorizationTest {
 
         val decision = authorize(request(verification = none))
 
-        assertFalse(decision.allowed)
-        assertTrue(decision.failedChecks.any { it.name == "profile verified" })
+        assertAllowed(decision)
+        assertTrue(decision.checks.none { it.name == "profile verified" })
     }
 
     @Test
     fun `a silently changed active profile blocks`() {
-        val other = ProfileVerification(
-            activeTag = "#LGU09RPC9",
-            state = ProfileVerification.State.VERIFIED_OCR,
-            observedTag = "#LGU09RPC9",
-        )
-
-        val decision = authorize(request(verification = other))
+        val decision = authorize(request(profileId = "#LGU09RPC9"))
 
         assertFalse(decision.allowed)
         assertTrue(decision.failedChecks.any { it.name == "profile matches plan" })
     }
 
     @Test
-    fun `a session tag that differs from the plan blocks`() {
-        val decision = authorize(request(sessionProfileTag = "#LGU09RPC9"))
+    fun `a missing profile id blocks`() {
+        val decision = authorize(request(profileId = ""))
 
         assertFalse(decision.allowed)
-        assertTrue(decision.failedChecks.any { it.name == "session tag matches plan" })
+        assertTrue(decision.failedChecks.any { it.name == "profile selected" })
     }
 
     // --- frame and screen gates ---------------------------------------------------

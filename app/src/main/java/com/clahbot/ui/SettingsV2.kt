@@ -753,6 +753,30 @@ fun SettingsScreenV2(
                             TextButton(onClick = onResetPosition) { Text("Reset floating position", fontSize = 11.sp) }
                         }
                     }
+                    item {
+                        V2Section("Optional modules") {
+                            Text(
+                                "These modules are independent and OFF by default. Turning one off hides it from the dashboard and the controller and stops it from acting; its saved rules, triggers and imported profiles are kept.",
+                                fontSize = 10.sp,
+                                color = Color(Ds.MUTED)
+                            )
+                            SwitchRowV2(
+                                "Village Planner",
+                                "Import a village, rank walls and scan affordability. Never taps without your approval.",
+                                settings.villagePlannerEnabled
+                            ) { value -> onUpdate { it.copy(villagePlannerEnabled = value) } }
+                            SwitchRowV2(
+                                "Screen Rules",
+                                "Recover from popups using the rules you taught. Built-in popup recovery always stays on.",
+                                settings.screenRulesEnabled
+                            ) { value -> onUpdate { it.copy(screenRulesEnabled = value) } }
+                            SwitchRowV2(
+                                "Image Triggers",
+                                "Run a macro when a chosen image appears on screen.",
+                                settings.imageTriggersEnabled
+                            ) { value -> onUpdate { it.copy(imageTriggersEnabled = value) } }
+                        }
+                    }
                 }
 
                 SettingsTab.DATA -> {

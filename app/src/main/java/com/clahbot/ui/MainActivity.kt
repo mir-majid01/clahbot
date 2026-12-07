@@ -855,33 +855,39 @@ fun DashboardScreen(
                     onOpenAppInfo = { PermissionHelper.openAppDetails(context) }
                 )
             }
-            item {
-                com.clahbot.ui.dashboard.AcScreenRulesCard(
-                    rules = recoveryFile.rules,
-                    unknownCount = recoveryFile.unknown.size,
-                    onOpenGallery = { showUnknownGallery = true },
-                    onToggle = { rule, on -> recoveryRepository.setRuleEnabled(rule.id, on) },
-                    onEdit = { editingRule = it },
-                    onDelete = { rule -> recoveryRepository.deleteRule(rule.id) }
-                )
+            if (dashboardSettings.screenRulesEnabled) {
+                item {
+                    com.clahbot.ui.dashboard.AcScreenRulesCard(
+                        rules = recoveryFile.rules,
+                        unknownCount = recoveryFile.unknown.size,
+                        onOpenGallery = { showUnknownGallery = true },
+                        onToggle = { rule, on -> recoveryRepository.setRuleEnabled(rule.id, on) },
+                        onEdit = { editingRule = it },
+                        onDelete = { rule -> recoveryRepository.deleteRule(rule.id) }
+                    )
+                }
             }
-            item {
-                com.clahbot.ui.dashboard.AcImageTriggersCard(
-                    triggers = triggerFile.triggers,
-                    onAdd = { triggerPickLauncher.launch(arrayOf("image/*")) },
-                    onToggle = { trigger, on -> triggerRepository.setEnabled(trigger.id, on) },
-                    onPriority = { trigger, value -> triggerRepository.setPriority(trigger.id, value) },
-                    onEdit = { editingTrigger = it },
-                    onDelete = { triggerRepository.deleteTrigger(it.id) }
-                )
+            if (dashboardSettings.imageTriggersEnabled) {
+                item {
+                    com.clahbot.ui.dashboard.AcImageTriggersCard(
+                        triggers = triggerFile.triggers,
+                        onAdd = { triggerPickLauncher.launch(arrayOf("image/*")) },
+                        onToggle = { trigger, on -> triggerRepository.setEnabled(trigger.id, on) },
+                        onPriority = { trigger, value -> triggerRepository.setPriority(trigger.id, value) },
+                        onEdit = { editingTrigger = it },
+                        onDelete = { triggerRepository.deleteTrigger(it.id) }
+                    )
+                }
             }
-            item {
-                com.clahbot.ui.dashboard.AcActivityCard(
-                    stats = recoveryFile.stats,
-                    unknownCount = recoveryFile.unknown.size,
-                    rules = recoveryFile.rules,
-                    triggers = triggerFile.triggers
-                )
+            if (dashboardSettings.screenRulesEnabled || dashboardSettings.imageTriggersEnabled) {
+                item {
+                    com.clahbot.ui.dashboard.AcActivityCard(
+                        stats = recoveryFile.stats,
+                        unknownCount = recoveryFile.unknown.size,
+                        rules = recoveryFile.rules,
+                        triggers = triggerFile.triggers
+                    )
+                }
             }
             item {
                 com.clahbot.ui.dashboard.AcAutoWalls2Section(
@@ -889,13 +895,15 @@ fun DashboardScreen(
                     scope = scope
                 )
             }
-            item {
-                com.clahbot.ui.dashboard.AcVillagePlannerSection(
-                    repository = villageProfileRepository,
-                    plannerAction = plannerAction,
-                    plannerTag = plannerTag,
-                    plannerRequestId = plannerRequestId,
-                )
+            if (dashboardSettings.villagePlannerEnabled) {
+                item {
+                    com.clahbot.ui.dashboard.AcVillagePlannerSection(
+                        repository = villageProfileRepository,
+                        plannerAction = plannerAction,
+                        plannerTag = plannerTag,
+                        plannerRequestId = plannerRequestId,
+                    )
+                }
             }
             item {
                 Column {

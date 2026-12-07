@@ -34,7 +34,13 @@ class RecoveryAgent(
     private val engine: GameScreenEngine,
     private val reader: AppResultsReader,
     /** Shared gesture authority. Falls back to a standalone instance if null. */
-    private val gestureAuthority: GestureAuthority? = null
+    private val gestureAuthority: GestureAuthority? = null,
+    /**
+     * Round 4.3 Stage 3: whether the user-taught Screen Rules module is on.
+     * Built-in popup recovery is core and always runs; only the learned rules
+     * are gated. Read on every decision, so a live toggle applies immediately.
+     */
+    private val userRulesEnabled: () -> Boolean = { true }
 ) {
 
     data class Reading(val frame: ClahAccessibilityService.GameFrame, val observation: ScreenObservation)
@@ -120,7 +126,9 @@ class RecoveryAgent(
 
     fun nextAction(observation: ScreenObservation): SafeActionFactory.RecoveryAction? {
         val repository = RecoveryRepositoryHolder.get()
-        val userRules = repository.userRules()
+        // Round 4.3 Stage 3: learned rules only run while the Screen Rules
+        // module is on. Built-in popup recovery is core and is always added.
+        val userRules = if (userRulesEnabled()) repository.userRules() else emptyList()
         val rules = userRules + BuiltInRecoveryRules.all
         for (rule in rules) {
             if (!rule.matches(observation) { hash ->
@@ -237,12 +245,19 @@ class RecoveryWatchdog(
     private val gestureAuthority: GestureAuthority,
     /** True while a results episode is reading: the watcher must not queue behind it. */
     private val captureBusy: () -> Boolean = { false },
+    /**
+     * Round 4.3 Stage 3: whether the user-taught Screen Rules module is on.
+     * Built-in popup recovery is core and always runs; only the learned rules
+     * are gated. Checked on every tick, so a live toggle takes effect without
+     * restarting the watchdog.
+     */
+    private val userRulesEnabled: () -> Boolean = { true },
     /** Runs every tick; image triggers evaluate here. Null means no trigger work. */
     private val onTriggerTick: (suspend (RecoveryAgent.Reading) -> Unit)? = null,
     private val onPlaybackAborted: (reason: String) -> Unit = {}
 ) {
 
-    private val agent = RecoveryAgent(engine, reader, gestureAuthority)
+    private val agent = RecoveryAgent(engine, reader, gestureAuthority, userRulesEnabled)
     private var job: Job? = null
 
     @Volatile

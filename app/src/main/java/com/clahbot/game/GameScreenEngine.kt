@@ -7,6 +7,7 @@ import com.clahbot.ocr.OcrLine
 import com.clahbot.ocr.OcrPage
 import com.clahbot.ocr.ResultsScreenParser
 import com.clahbot.results.ScreenHash
+import com.clahbot.walls.WallMenu
 import kotlin.math.max
 import kotlin.math.min
 
@@ -51,8 +52,14 @@ class GameScreenEngine {
             return base.copy(state = GameState.NOT_CLASH, confidence = 1f)
         }
 
+        val hasHomeBuilderFraction = frameW > 0 && frameH > 0 && page?.lines.orEmpty().any { line ->
+            val box = line.box ?: return@any false
+            val leftFrac = box.left.toFloat() / frameW
+            val topFrac = box.top.toFloat() / frameH
+            leftFrac > 0.70f && topFrac > 0.65f && HOME_BUILDER_FRACTION.containsMatchIn(line.text)
+        }
         val elements = detectElements(bitmap, lines)
-        val observation = classify(base, lines, elements, meanValue, meanSat)
+        val observation = classify(base, lines, elements, meanValue, meanSat, hasHomeBuilderFraction)
         // The boxes travel with every state: the wall upgrader must be able to
         // refuse a recorded tap on a Wall Ring control while the screen still
         // looks like the ordinary village, which is when most of them are.
@@ -75,7 +82,8 @@ class GameScreenEngine {
         lines: List<TextLine>,
         elements: Elements,
         meanValue: Float,
-        meanSat: Float
+        meanSat: Float,
+        hasHomeBuilderFraction: Boolean = false
     ): ScreenObservation {
         dialogPopupKind(lines)?.let { (kind, confidence) ->
             return base.copy(state = GameState.POPUP, confidence = confidence, popupKind = kind)
@@ -113,7 +121,18 @@ class GameScreenEngine {
         var home = 0f
         if (lines.any { it.text.contains("battle") && it.left < 0.30f && it.top > 0.72f }) home += 0.45f
         if (lines.any { it.text.contains("build") && it.left > 0.70f && it.top > 0.72f }) home += 0.45f
-        if (home >= 0.45f) return base.copy(state = GameState.HOME, confidence = min(0.9f, home))
+        if (home > 0f) {
+            // Corroborate a single primary Home anchor with adjacent Home HUD landmarks so
+            // dropping one stylized label ("Battle!" vs "Build") does not leave HOME stuck at 0.45.
+            // Auxiliary signals never fire without at least one primary Home anchor.
+            if (lines.any { it.text.contains("shop") && it.left > 0.72f && it.top in 0.45f..0.78f }) {
+                home += 0.20f
+            }
+            if (hasHomeBuilderFraction) {
+                home += 0.20f
+            }
+            return base.copy(state = GameState.HOME, confidence = min(0.9f, home))
+        }
 
         if (meanValue < 0.08f) return base.copy(state = GameState.LOADING, confidence = 0.8f)
         if (lines.any { it.text.contains("loading") && it.centerY in 0.25f..0.75f }) {
@@ -145,12 +164,24 @@ class GameScreenEngine {
     private fun upgradePanelState(base: ScreenObservation): ScreenObservation? {
         val lines = base.lines
         var score = 0f
-        if (lines.any { it.text.contains("buildingsheroes") }) score += 0.50f
+        if (lines.any {
+                it.text.contains("buildingsheroes") ||
+                    WallMenu.looksLikeHeader(it.text) ||
+                    (it.text.startsWith("build") && it.text.length >= 6 &&
+                        lines.any { h -> h.text.contains("hero") })
+            }
+        ) {
+            score += 0.50f
+        }
         if (lines.any { it.text.contains("upgrademore") || it.text.contains("selectrow") }) {
             score += 0.35f
         }
-        if (lines.any { it.text.contains("walllevel") }) score += 0.40f
-        if (lines.any { it.text.startsWith("wallx") }) score += 0.25f
+        if (lines.any { it.text.contains("walllevel") || (it.text == "wall" && lines.any { l -> l.text.startsWith("level") }) }) {
+            score += 0.40f
+        }
+        if (lines.any { it.text.startsWith("wallx") || (it.text == "wallx" && lines.any { n -> n.text.all(Char::isDigit) }) }) {
+            score += 0.30f
+        }
         if (lines.any { it.text.contains("filtered") && it.top < 0.20f }) score += 0.20f
         if (score < 0.50f) return null
         return base.copy(state = GameState.UPGRADE_PANEL, confidence = min(0.9f, score))
@@ -200,7 +231,10 @@ class GameScreenEngine {
         // the open menu is therefore suppressed too — accepted for now, it is
         // the cheaper failure (Round 3.3).
         val menuAnchored = lines.any {
-            it.text.contains("buildingsheroes") || it.text.startsWith("wallx")
+            it.text.contains("buildingsheroes") ||
+                WallMenu.looksLikeBuildingsPart(it.text) ||
+                it.text.startsWith("wallx") ||
+                (it.text == "wall" && lines.any { l -> l.text.startsWith("level") })
         }
 
         return when {
@@ -210,7 +244,8 @@ class GameScreenEngine {
                 PopupKind.SURRENDER_CONFIRM to 0.9f
             hasAny("wanttoquit", "exitgame", "wanttoleave") ->
                 PopupKind.EXIT_CONFIRM to 0.9f
-            dialog.any { it.text.contains("gem") } ->
+            hasAny("allbuildersarebusy", "freeupabuilder", "completetheprevious") ||
+                dialog.any { it.text.contains("gems") || it.text.contains("moregems") || (it.text == "gem") } ->
                 PopupKind.GEM_SPEND to 0.85f
             hasAny("rateus") ->
                 PopupKind.RATE_OR_SEASON to 0.85f
@@ -508,6 +543,8 @@ class GameScreenEngine {
 
         fun normalize(text: String): String =
             text.lowercase().filter { it.isLetterOrDigit() }
+
+        private val HOME_BUILDER_FRACTION = Regex("""(?<!\d)\d\s*/\s*\d(?!\d)""")
 
         private object NoopIconColorSampler : com.clahbot.ocr.IconColorSampler {
             override fun classify(numberBox: OcrBox) = null

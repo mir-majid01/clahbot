@@ -329,6 +329,30 @@ class AutoWallsMachineTest {
     }
 
     @Test
+    fun `the final tap is withheld when device validation has not proved it`() {
+        // Round 4.4 Stage 5: the dialog is validated (that is the evidence the
+        // selection works), but the spend tap stays disabled and the run stops
+        // with a safety stop instead of an attempt.
+        val machine = readyMachine()
+        machine.onRows(listOf(candidate("row:2", level = 17, price = 2_500_000)))
+        machine.onRowTapResult(true)
+        confirmCurrency = "gold"
+        val action = machine.onConfirmation(
+            confirmationLines(17, "2 500 000"),
+            allowFinalTap = false
+        ) { currencyAt(it) }
+        assertTrue(action is AutoWallsMachine.Action.Stop)
+        assertEquals(AutoWallsState.SAFETY_BLOCKED, machine.state)
+        assertTrue(
+            "the dialog was still validated",
+            machine.statuses().contains(WallEventStatus.CONFIRMATION_VALIDATED)
+        )
+        assertFalse("no attempt may be recorded", machine.statuses().contains(WallEventStatus.ATTEMPTED))
+        assertEquals(WallEventStatus.SAFETY_STOPPED, machine.events.last().status)
+        assertTrue(machine.events.last().detail.contains("final confirmation tap is disabled"))
+    }
+
+    @Test
     fun `a cost mismatch stops before the confirm tap`() {
         val machine = readyMachine()
         machine.onRows(listOf(candidate("row:2", level = 17, price = 3_000_000)))

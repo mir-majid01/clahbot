@@ -46,6 +46,20 @@ data class AutoWallsScanReport(
     val strategy: WallSelectionStrategy = WallSelectionStrategy.CHEAPEST_FIRST,
     val currency: WallCurrency = WallCurrency.BOTH,
     val minConfidence: Float = 0.6f,
+    /**
+     * Round 4.4 Stage 6: the configured currency preference.
+     */
+    val preferredCurrency: WallPreferredCurrency = WallPreferredCurrency.BOTH_AUTOMATIC,
+    /** Round 4.4 Stage 6: whether the automatic currency choice is enabled. */
+    val smartCurrency: Boolean = false,
+    /**
+     * Round 4.4 Stage 6: the currency the strategy chose for this scan, or
+     * null when nothing could be decided. It is an ordering preference only —
+     * it never says that a spend is allowed.
+     */
+    val currencyPreference: WallCurrency? = null,
+    /** Round 4.4 Stage 6: why that currency was chosen. */
+    val currencyReason: String = "",
     val allowTapping: Boolean = false,
     /** Live gold/elixir counter readings, or null when the strip was unreadable. */
     val goldBalance: Long? = null,
@@ -53,6 +67,15 @@ data class AutoWallsScanReport(
     /** The balance above is carried over from an earlier frame and is not live. */
     val goldStale: Boolean = false,
     val elixirStale: Boolean = false,
+    /**
+     * Round 4.4 Stage 2: how the gold/elixir reading was obtained. Only
+     * [BalanceState.READABLE_AND_VERIFIED] may authorize spending; the other
+     * states are shown verbatim so the panel never hides a bad read.
+     */
+    val goldState: BalanceState = BalanceState.UNREADABLE,
+    val elixirState: BalanceState = BalanceState.UNREADABLE,
+    val goldStateReason: String = "",
+    val elixirStateReason: String = "",
     /** How many viewports the controlled top-to-bottom scan captured. */
     val viewports: Int = 0,
     /** True when the scan reached the end of the list (a viewport added nothing). */
@@ -158,7 +181,10 @@ object AutoWallsScan {
     fun analyze(
         frame: WallFrame,
         config: AutoWallsConfig,
-        at: Long = System.currentTimeMillis()
+        at: Long = System.currentTimeMillis(),
+        reserves: WallTriggerConfig = WallTriggerConfig(),
+        goldCapacity: Long? = null,
+        elixirCapacity: Long? = null
     ): AutoWallsScanReport = analyzeScan(
         rows = frame.candidates(),
         frame = frame,
@@ -173,7 +199,10 @@ object AutoWallsScan {
         viewports = 1,
         bottomReached = false,
         scanNote = null,
-        at = at
+        at = at,
+        reserves = reserves,
+        goldCapacity = goldCapacity,
+        elixirCapacity = elixirCapacity
     )
 
     /**
@@ -195,19 +224,54 @@ object AutoWallsScan {
         at: Long = System.currentTimeMillis(),
         builderEvidence: String = WallBuilderState.EVIDENCE_LIVE,
         builderAge: String = "",
+        /**
+         * Round 4.4 Stage 6: the reserves the automatic currency choice must
+         * keep. They come from the trigger settings, never from the screen.
+         */
+        reserves: WallTriggerConfig = WallTriggerConfig(),
+        /**
+         * Round 4.4 Stage 6: the storage capacity of each resource, or null
+         * when it is unknown. An unknown capacity falls back to
+         * "balance minus reserve" and the reason says so.
+         */
+        goldCapacity: Long? = null,
+        elixirCapacity: Long? = null,
     ): AutoWallsScanReport {
-        val ranked = WallSelection.rank(rows, config.selection)
+        // Round 4.4 Stage 6: the currency choice is computed ONCE, from the
+        // verified balances of this scan, and is then used as the first
+        // ranking key. It is an ordering preference only: affordability stays
+        // a separate, fail-closed fact.
+        val currencyDecision = WallCurrencyStrategy.decide(
+            config = config.selection,
+            counters = counters,
+            reserves = reserves,
+            goldCapacity = goldCapacity,
+            elixirCapacity = elixirCapacity,
+        )
+        val ranked = WallSelection.rank(rows, config.selection, currencyDecision.currency)
         val selected = ranked.firstOrNull()
         // Affordability is evaluated separately from selection. A selected row
         // whose balance could not be read stays UNKNOWN, and one the known
         // balance cannot cover is reported as not affordable instead of being
-        // presented as a ready upgrade.
-        val affordability = WallAffordability.evaluate(selected, counters.gold, counters.elixir)
+        // presented as a ready upgrade. Round 4.4 Stage 2: a stale or
+        // single-sample reading is never treated as spendable.
+        val affordability = WallAffordability.evaluate(
+            selected,
+            counters.gold,
+            counters.elixir,
+            goldState = counters.goldState(),
+            elixirState = counters.elixirState()
+        )
         val reason = when {
-            rows.isEmpty() -> "no wall rows found on this frame"
+            rows.isEmpty() -> if (viewports > 0) {
+                "Buildings & Heroes menu open — no wall rows found in $viewports scanned viewport(s)"
+            } else {
+                "no wall rows found on this frame"
+            }
             ranked.isEmpty() -> "${rows.size} row(s) found, none pass Pay with " +
                 "${currencyLabel(config.selection.currency)} and min confidence " +
-                confidenceLabel(config.selection.minConfidence)
+                confidenceLabel(config.selection.minConfidence) +
+                currencyPreferenceSuffix(currencyDecision)
             else -> null
         }
         val outcome = computeOutcome(
@@ -234,11 +298,19 @@ object AutoWallsScan {
             strategy = config.selection.strategy,
             currency = config.selection.currency,
             minConfidence = config.selection.minConfidence,
+            preferredCurrency = config.selection.preferredCurrency,
+            smartCurrency = config.selection.smartCurrency,
+            currencyPreference = currencyDecision.currency,
+            currencyReason = currencyDecision.reason,
             allowTapping = config.allowTapping,
             goldBalance = counters.gold,
             elixirBalance = counters.elixir,
             goldStale = counters.goldStale,
             elixirStale = counters.elixirStale,
+            goldState = counters.goldState(),
+            elixirState = counters.elixirState(),
+            goldStateReason = counters.goldStateReason(),
+            elixirStateReason = counters.elixirStateReason(),
             viewports = viewports.coerceAtLeast(0),
             bottomReached = bottomReached,
             scanNote = scanNote,
@@ -345,11 +417,17 @@ object AutoWallsScan {
             strategy = config.selection.strategy,
             currency = config.selection.currency,
             minConfidence = config.selection.minConfidence,
+            preferredCurrency = config.selection.preferredCurrency,
+            smartCurrency = config.selection.smartCurrency,
             allowTapping = config.allowTapping,
             goldBalance = counters?.gold,
             elixirBalance = counters?.elixir,
             goldStale = counters?.goldStale ?: false,
             elixirStale = counters?.elixirStale ?: false,
+            goldState = counters?.goldState() ?: BalanceState.UNREADABLE,
+            elixirState = counters?.elixirState() ?: BalanceState.UNREADABLE,
+            goldStateReason = counters?.goldStateReason().orEmpty(),
+            elixirStateReason = counters?.elixirStateReason().orEmpty(),
             builderDetected = builder != null && (
                 builder.status != BuilderDetection.Status.UNCERTAIN ||
                     builder.builderApprenticeHelper || builder.bOBDetected ||
@@ -411,6 +489,8 @@ object AutoWallsScan {
         strategy = config.selection.strategy,
         currency = config.selection.currency,
         minConfidence = config.selection.minConfidence,
+        preferredCurrency = config.selection.preferredCurrency,
+        smartCurrency = config.selection.smartCurrency,
         allowTapping = config.allowTapping
     )
 
@@ -429,6 +509,8 @@ object AutoWallsScan {
         strategy = config.selection.strategy,
         currency = config.selection.currency,
         minConfidence = config.selection.minConfidence,
+        preferredCurrency = config.selection.preferredCurrency,
+        smartCurrency = config.selection.smartCurrency,
         allowTapping = config.allowTapping
     )
 
@@ -453,6 +535,8 @@ object AutoWallsScan {
         strategy = config.selection.strategy,
         currency = config.selection.currency,
         minConfidence = config.selection.minConfidence,
+        preferredCurrency = config.selection.preferredCurrency,
+        smartCurrency = config.selection.smartCurrency,
         allowTapping = config.allowTapping
     )
 
@@ -474,6 +558,31 @@ object AutoWallsScan {
         WallCurrency.GOLD -> "Gold"
         WallCurrency.ELIXIR -> "Elixir"
         WallCurrency.BOTH -> "Both"
+    }
+
+    /**
+     * Round 4.4 Stage 6: the currency preference, as one short clause.
+     */
+    fun preferredCurrencyLabel(currency: WallPreferredCurrency): String = currency.label
+
+    /**
+     * Round 4.4 Stage 6: the currency the strategy chose, as one short clause.
+     */
+    fun currencyPreferenceLabel(currency: WallCurrency?): String = when (currency) {
+        WallCurrency.GOLD -> "Gold"
+        WallCurrency.ELIXIR -> "Elixir"
+        WallCurrency.BOTH -> "Both"
+        null -> "no preference"
+    }
+
+    /** The preference clause appended to the "nothing was eligible" reason. */
+    private fun currencyPreferenceSuffix(decision: WallCurrencyDecision): String {
+        val chosen = decision.currency
+        return if (chosen == null) {
+            ""
+        } else {
+            " (preferred currency: ${currencyPreferenceLabel(chosen)})"
+        }
     }
 
     fun confidenceLabel(value: Float): String =
